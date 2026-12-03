@@ -1,0 +1,6 @@
+{
+  "name": "Gestor Técnico de Reuniones",
+  "description": "Aplicación de distribución inteligente de asignaciones técnicas, lectura de programas PDF con IA y control de equidad para reuniones.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

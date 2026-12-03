@@ -1,0 +1,361 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { AppShell, type NavTab } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { MicrofonistasModule } from './components/MicrofonistasModule';
+import { PdfImportModule } from './components/PdfImportModule';
+import { PeopleModule } from './components/PeopleModule';
+import { ScheduleBoard } from './components/ScheduleBoard';
+import { ScheduleGeneratorModule } from './components/ScheduleGeneratorModule';
+import { SettingsModule } from './components/SettingsModule';
+import { StatsHistoryModule } from './components/StatsHistoryModule';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from './lib/firebase';
+import {
+  seedDefaultMicrofonistas,
+  subscribeAdmins,
+  subscribeAuditLogs,
+  subscribeIsAdmin,
+  subscribeMicrofonistas,
+  subscribePublicCollections,
+  subscribeRegisteredUsers,
+  subscribeScheduleSnapshots,
+  upsertRegisteredUser,
+} from './lib/firestoreService';
+import { isScheduleBoardMeeting, mergeMeetingsWithArchivedSnapshots } from './lib/scheduler';
+import type {
+  AdminUserRecord,
+  AuditLog,
+  GeneralSettings,
+  MeetingException,
+  MeetingRecord,
+  MicrofonistaPerson,
+  RegisteredUser,
+  ScheduleSnapshot,
+  TaskDefinition,
+  TeamPerson,
+} from './types';
+
+function MainApp() {
+  const [activeTab, setActiveTab] = useState<NavTab>('schedule');
+  const [user, setUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [settings, setSettings] = useState<GeneralSettings | null>(null);
+  const [tasks, setTasks] = useState<TaskDefinition[]>([]);
+  const [people, setPeople] = useState<TeamPerson[]>([]);
+  const [exceptions, setExceptions] = useState<MeetingException[]>([]);
+  const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
+  const [snapshots, setSnapshots] = useState<ScheduleSnapshot[]>([]);
+  const [microfonistas, setMicrofonistas] = useState<MicrofonistaPerson[]>([]);
+  const [microfonistasLoaded, setMicrofonistasLoaded] = useState(false);
+  const autoSeededMicrosRef = useRef(false);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUser[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  useEffect(() => {
+    let unsubAdminDoc: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
+      if (unsubAdminDoc) {
+        unsubAdminDoc();
+        unsubAdminDoc = null;
+      }
+      setUser(nextUser);
+      if (nextUser) {
+        if (nextUser.emailVerified && nextUser.email) {
+          upsertRegisteredUser({
+            uid: nextUser.uid,
+            email: nextUser.email,
+            displayName: nextUser.displayName || '',
+            photoURL: nextUser.photoURL || '',
+          }).catch((err) => {
+            console.warn('No se pudo actualizar el registro del usuario en Firestore:', err);
+          });
+        }
+        unsubAdminDoc = subscribeIsAdmin(
+          nextUser.uid,
+          nextUser.email,
+          nextUser.emailVerified,
+          (adminStatus) => {
+            setIsAdmin(adminStatus);
+            setAuthReady(true);
+          }
+        );
+      } else {
+        setIsAdmin(false);
+        setAuthReady(true);
+      }
+    });
+    return () => {
+      if (unsubAdminDoc) unsubAdminDoc();
+      unsubAuth();
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribePublicCollections({
+      onSettings: (s) => {
+        setSettings(s);
+        setDataLoaded(true);
+      },
+      onTasks: (t) => {
+        setTasks(t);
+        setDataLoaded(true);
+      },
+      onPeople: (p) => {
+        setPeople(p);
+        setDataLoaded(true);
+      },
+      onExceptions: (ex) => {
+        setExceptions(ex);
+        setDataLoaded(true);
+      },
+      onMeetings: (m) => {
+        setMeetings(m);
+        setDataLoaded(true);
+      },
+      onError: (err) => setFatalError(err),
+    });
+
+    const unsubSnapshots = subscribeScheduleSnapshots(
+      (list) => setSnapshots(list),
+      (err) => setFatalError(err)
+    );
+
+    const unsubMicrofonistas = subscribeMicrofonistas(
+      (list) => {
+        setMicrofonistas(list);
+        setMicrofonistasLoaded(true);
+      },
+      (err) => setFatalError(err)
+    );
+
+    return () => {
+      unsub();
+      unsubSnapshots();
+      unsubMicrofonistas();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !isAdmin || !microfonistasLoaded) return;
+    if (microfonistas.length > 0) {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('microfonistas_seeded_v1', '1');
+      }
+      return;
+    }
+    if (autoSeededMicrosRef.current) return;
+    const alreadySeeded =
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem('microfonistas_seeded_v1') === '1';
+    if (alreadySeeded) return;
+
+    autoSeededMicrosRef.current = true;
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('microfonistas_seeded_v1', '1');
+    }
+    seedDefaultMicrofonistas(user?.email || BOOTSTRAPPED_ADMIN_EMAIL).catch((err) => {
+      console.error('Error al cargar microfonistas iniciales:', err);
+    });
+  }, [authReady, isAdmin, microfonistasLoaded, microfonistas.length, user?.email]);
+
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setAuditLogs([]);
+      return;
+    }
+    const unsub = subscribeAuditLogs(
+      (logs) => setAuditLogs(logs),
+      (err) => {
+        if (err.message.includes('Missing or insufficient permissions')) {
+          setAuditLogs([]);
+          return;
+        }
+        setFatalError(err);
+      }
+    );
+    return () => unsub();
+  }, [authReady, isAdmin]);
+
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      console.error('Error al iniciar sesión con Google:', err);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
+
+  const isBootstrappedAdmin = Boolean(
+    user?.email &&
+      user.emailVerified &&
+      user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+  );
+
+  useEffect(() => {
+    if (!authReady || !isBootstrappedAdmin) {
+      setRegisteredUsers([]);
+      setAdminUsers([]);
+      return;
+    }
+    const unsubUsers = subscribeRegisteredUsers(
+      (list) => setRegisteredUsers(list),
+      (err) => setFatalError(err)
+    );
+    const unsubAdmins = subscribeAdmins(
+      (list) => setAdminUsers(list),
+      (err) => setFatalError(err)
+    );
+    return () => {
+      unsubUsers();
+      unsubAdmins();
+    };
+  }, [authReady, isBootstrappedAdmin]);
+
+  const { combinedMeetings: meetingsWithArchived, archivedOnlyDates } = useMemo(
+    () => mergeMeetingsWithArchivedSnapshots(meetings, snapshots),
+    [meetings, snapshots]
+  );
+
+  const currentBoardMeetings = useMemo(
+    () => meetings.filter(isScheduleBoardMeeting),
+    [meetings]
+  );
+
+  const actorEmail = user?.email || '';
+  const orgName = settings?.organizationName || 'Gestor de Reuniones';
+
+  return (
+    <AppShell
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      orgName={orgName}
+      user={user}
+      isAdmin={isAdmin}
+      authLoading={authLoading}
+      onSignIn={handleSignIn}
+      onSignOut={handleSignOut}
+    >
+      {!dataLoaded ? (
+        <div className="space-y-4">
+          <div className="h-8 w-64 bg-slate-200/70 rounded-lg animate-pulse" />
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="h-12 bg-slate-100 rounded-xl animate-pulse" />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
+          {activeTab === 'schedule' && (
+            <ScheduleBoard
+              meetings={meetings}
+              snapshots={snapshots}
+              people={people}
+              tasks={tasks}
+              organizationName={orgName}
+              extraAssignmentTypes={settings?.extraAssignmentTypes}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
+
+          {activeTab === 'generator' && (
+            <ScheduleGeneratorModule
+              settings={settings}
+              exceptions={exceptions}
+              tasks={tasks}
+              people={people}
+              meetings={meetings}
+              historicalMeetings={meetingsWithArchived}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+              onSuccessNavigate={() => setActiveTab('schedule')}
+            />
+          )}
+
+          {activeTab === 'pdf' && (
+            <PdfImportModule
+              people={people}
+              meetings={meetings}
+              tasks={tasks}
+              settings={settings}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+              onSuccessNavigate={() => setActiveTab('schedule')}
+              onNavigateGenerator={() => setActiveTab('generator')}
+            />
+          )}
+
+          {activeTab === 'people' && (
+            <PeopleModule
+              people={people}
+              tasks={tasks}
+              meetings={meetingsWithArchived}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+            />
+          )}
+
+          {activeTab === 'microfonistas' && (
+            <MicrofonistasModule
+              microfonistas={microfonistas}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <StatsHistoryModule
+              people={people}
+              tasks={tasks}
+              meetings={meetingsWithArchived}
+              currentMeetings={currentBoardMeetings}
+              archivedOnlyDates={archivedOnlyDates}
+              archivedCount={snapshots.length}
+              auditLogs={auditLogs}
+              isAdmin={isAdmin}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsModule
+              settings={settings}
+              exceptions={exceptions}
+              tasks={tasks}
+              isAdmin={isAdmin}
+              isBootstrappedAdmin={isBootstrappedAdmin}
+              actorEmail={actorEmail}
+              registeredUsers={registeredUsers}
+              adminUsers={adminUsers}
+            />
+          )}
+        </>
+      )}
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApp />
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,395 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'joakindel95@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && data.email is string && data.email.size() > 3 && data.email.size() <= 120
+        && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRegisteredUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'lastLoginAt'])
+        && data.uid is string && isValidId(data.uid) && data.uid == uid && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.email == request.auth.token.email
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidGeneralSettings(data) {
+      return data.keys().hasAll(['habitualDays', 'meetingTime', 'organizationName', 'extraAssignmentTypes', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['habitualDays', 'meetingTime', 'organizationName', 'extraAssignmentTypes', 'isPublic', 'updatedAt'])
+        && data.habitualDays is list && data.habitualDays.size() <= 7
+        && (data.habitualDays.size() == 0 || (data.habitualDays[0] is int && data.habitualDays[0] >= 0 && data.habitualDays[0] <= 6))
+        && data.meetingTime is string && data.meetingTime.size() == 5 && data.meetingTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.organizationName is string && data.organizationName.size() >= 1 && data.organizationName.size() <= 100
+        && data.extraAssignmentTypes is list && data.extraAssignmentTypes.size() <= 40
+        && (data.extraAssignmentTypes.size() == 0 || (data.extraAssignmentTypes[0] is string && data.extraAssignmentTypes[0].size() >= 1 && data.extraAssignmentTypes[0].size() <= 80))
+        && data.isPublic is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeetingException(data) {
+      return data.keys().hasAll(['date', 'type', 'label', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['date', 'type', 'label', 'isPublic', 'createdAt', 'updatedAt'])
+        && isIsoDate(data.date)
+        && data.type in ['cancel', 'special']
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskDefinition(data) {
+      return data.keys().hasAll(['name', 'order', 'active', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'order', 'active', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.order is int && data.order >= 0 && data.order <= 100
+        && data.active is bool
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamPerson(data) {
+      return data.keys().hasAll(['name', 'color', 'active', 'joinedAt', 'enabledTaskIds', 'unavailableDates', 'aliases', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'color', 'active', 'joinedAt', 'enabledTaskIds', 'unavailableDates', 'aliases', 'workloadPercent', 'workloadNote', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.active is bool
+        && isIsoDate(data.joinedAt)
+        && data.enabledTaskIds is list && data.enabledTaskIds.size() <= 30
+        && (data.enabledTaskIds.size() == 0 || (data.enabledTaskIds[0] is string && data.enabledTaskIds[0].size() <= 64))
+        && data.unavailableDates is list && data.unavailableDates.size() <= 200
+        && (data.unavailableDates.size() == 0 || isIsoDate(data.unavailableDates[0]))
+        && data.aliases is list && data.aliases.size() <= 20
+        && (data.aliases.size() == 0 || (data.aliases[0] is string && data.aliases[0].size() <= 60))
+        && (!data.keys().hasAny(['workloadPercent']) || (data.workloadPercent is int && data.workloadPercent in [25, 50, 75, 100]))
+        && (!data.keys().hasAny(['workloadNote']) || (data.workloadNote is string && data.workloadNote.size() <= 80))
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeetingRecord(data) {
+      return data.keys().hasAll(['date', 'title', 'isSpecial', 'assignments', 'additionalAssignments', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['date', 'title', 'isSpecial', 'assignments', 'additionalAssignments', 'isPublic', 'createdAt', 'updatedAt'])
+        && isIsoDate(data.date)
+        && data.title is string && data.title.size() <= 120
+        && data.isSpecial is bool
+        && data.assignments is list && data.assignments.size() <= 20
+        && (data.assignments.size() == 0 || (
+          data.assignments[0] is map
+          && data.assignments[0].keys().hasAll(['taskId', 'personId', 'locked', 'manualOverride', 'reason'])
+          && data.assignments[0].keys().hasOnly(['taskId', 'personId', 'locked', 'manualOverride', 'reason'])
+          && data.assignments[0].taskId is string && data.assignments[0].taskId.size() <= 64
+          && (data.assignments[0].personId == null || (data.assignments[0].personId is string && data.assignments[0].personId.size() <= 64))
+          && data.assignments[0].locked is bool
+          && data.assignments[0].manualOverride is bool
+          && data.assignments[0].reason is string && data.assignments[0].reason.size() <= 300
+        ))
+        && data.additionalAssignments is list && data.additionalAssignments.size() <= 30
+        && (data.additionalAssignments.size() == 0 || (
+          data.additionalAssignments[0] is map
+          && data.additionalAssignments[0].keys().hasAll(['id', 'personId', 'personName', 'assignmentType', 'source'])
+          && data.additionalAssignments[0].keys().hasOnly(['id', 'personId', 'personName', 'assignmentType', 'source'])
+          && data.additionalAssignments[0].id is string && data.additionalAssignments[0].id.size() <= 64
+          && data.additionalAssignments[0].personId is string && data.additionalAssignments[0].personId.size() <= 64
+          && data.additionalAssignments[0].personName is string && data.additionalAssignments[0].personName.size() <= 60
+          && data.additionalAssignments[0].assignmentType is string && data.additionalAssignments[0].assignmentType.size() <= 120
+          && data.additionalAssignments[0].source in ['pdf', 'manual']
+        ))
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'summary', 'actorEmail', 'affectedDates', 'createdAt'])
+        && data.keys().hasOnly(['action', 'summary', 'actorEmail', 'affectedDates', 'createdAt'])
+        && data.action in ['schedule_generate', 'assignment_edit', 'pdf_import', 'person_change', 'config_change', 'seed_data', 'schedule_archive', 'schedule_clear']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120
+        && data.actorEmail == request.auth.token.email
+        && data.affectedDates is list && data.affectedDates.size() <= 100
+        && (data.affectedDates.size() == 0 || isIsoDate(data.affectedDates[0]))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidScheduleSnapshot(data) {
+      return data.keys().hasAll(['label', 'reason', 'clearMode', 'dateFrom', 'dateTo', 'meetingCount', 'actorEmail', 'tasksSnapshot', 'peopleSnapshot', 'meetings', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['label', 'reason', 'clearMode', 'dateFrom', 'dateTo', 'meetingCount', 'actorEmail', 'tasksSnapshot', 'peopleSnapshot', 'meetings', 'isPublic', 'createdAt'])
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.reason in ['archived_before_clear', 'manual_snapshot']
+        && data.clearMode in ['delete_all', 'clear_tech_only', 'none']
+        && isIsoDate(data.dateFrom)
+        && isIsoDate(data.dateTo)
+        && data.meetingCount is int && data.meetingCount >= 1 && data.meetingCount <= 150
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120
+        && data.actorEmail == request.auth.token.email
+        && data.tasksSnapshot is list && data.tasksSnapshot.size() <= 20
+        && (data.tasksSnapshot.size() == 0 || (
+          data.tasksSnapshot[0] is map
+          && data.tasksSnapshot[0].keys().hasAll(['id', 'name', 'order'])
+          && data.tasksSnapshot[0].keys().hasOnly(['id', 'name', 'order'])
+          && data.tasksSnapshot[0].id is string && data.tasksSnapshot[0].id.size() <= 64
+          && data.tasksSnapshot[0].name is string && data.tasksSnapshot[0].name.size() <= 40
+          && data.tasksSnapshot[0].order is int && data.tasksSnapshot[0].order >= 0 && data.tasksSnapshot[0].order <= 100
+        ))
+        && data.peopleSnapshot is list && data.peopleSnapshot.size() <= 100
+        && (data.peopleSnapshot.size() == 0 || (
+          data.peopleSnapshot[0] is map
+          && data.peopleSnapshot[0].keys().hasAll(['id', 'name', 'color'])
+          && data.peopleSnapshot[0].keys().hasOnly(['id', 'name', 'color'])
+          && data.peopleSnapshot[0].id is string && data.peopleSnapshot[0].id.size() <= 64
+          && data.peopleSnapshot[0].name is string && data.peopleSnapshot[0].name.size() <= 60
+          && data.peopleSnapshot[0].color is string && data.peopleSnapshot[0].color.size() == 7 && data.peopleSnapshot[0].color.matches('^#[0-9A-Fa-f]{6}$')
+        ))
+        && data.meetings is list && data.meetings.size() >= 1 && data.meetings.size() <= 150
+        && (
+          data.meetings[0] is map
+          && data.meetings[0].keys().hasAll(['date', 'title', 'isSpecial', 'assignments', 'additionalAssignments'])
+          && data.meetings[0].keys().hasOnly(['date', 'title', 'isSpecial', 'assignments', 'additionalAssignments'])
+          && isIsoDate(data.meetings[0].date)
+          && data.meetings[0].title is string && data.meetings[0].title.size() <= 120
+          && data.meetings[0].isSpecial is bool
+          && data.meetings[0].assignments is list && data.meetings[0].assignments.size() <= 20
+          && data.meetings[0].additionalAssignments is list && data.meetings[0].additionalAssignments.size() <= 30
+        )
+        && data.isPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMicrofonista(data) {
+      return data.keys().hasAll(['name', 'group', 'order', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'group', 'order', 'notes', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.group is string && data.group.size() >= 1 && data.group.size() <= 40
+        && data.order is int && data.order >= 0 && data.order <= 1000
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 80))
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // Administrators collection (strictly bootstrapped admin controlled)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isBootstrappedAdmin() || (isVerified() && request.auth.uid == uid));
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(uid)
+        && isBootstrappedAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(uid)
+        && isBootstrappedAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    // General Settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidGeneralSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidGeneralSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['habitualDays', 'meetingTime', 'organizationName', 'extraAssignmentTypes', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // Meeting Exceptions
+    match /meetingExceptions/{exceptionId} {
+      allow get: if isValidId(exceptionId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(exceptionId)
+        && isAdmin()
+        && isValidMeetingException(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(exceptionId)
+        && isAdmin()
+        && isValidMeetingException(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'type', 'label', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(exceptionId) && isAdmin();
+    }
+
+    // Technical Tasks
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(taskId)
+        && isAdmin()
+        && isValidTaskDefinition(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId)
+        && isAdmin()
+        && isValidTaskDefinition(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'order', 'active', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(taskId) && isAdmin();
+    }
+
+    // Team People
+    match /people/{personId} {
+      allow get: if isValidId(personId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(personId)
+        && isAdmin()
+        && isValidTeamPerson(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(personId)
+        && isAdmin()
+        && isValidTeamPerson(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'active', 'joinedAt', 'enabledTaskIds', 'unavailableDates', 'aliases', 'workloadPercent', 'workloadNote', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(personId) && isAdmin();
+    }
+
+    // Meeting Schedules
+    match /meetings/{meetingId} {
+      allow get: if isValidId(meetingId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(meetingId)
+        && isAdmin()
+        && isValidMeetingRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(meetingId)
+        && isAdmin()
+        && isValidMeetingRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'title', 'isSpecial', 'assignments', 'additionalAssignments', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(meetingId) && isAdmin();
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Archived Schedule Snapshots (Historial de cronogramas)
+    match /scheduleSnapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(snapshotId)
+        && isAdmin()
+        && isValidScheduleSnapshot(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(snapshotId) && isAdmin();
+    }
+
+    // Available Microphone Handlers (Microfonistas disponibles)
+    match /microfonistas/{personId} {
+      allow get: if isValidId(personId) && (isAdmin() || (resource != null && existing().isPublic == true));
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(personId)
+        && isAdmin()
+        && isValidMicrofonista(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(personId)
+        && isAdmin()
+        && isValidMicrofonista(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'group', 'order', 'notes', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(personId) && isAdmin();
+    }
+
+    // Registered Google Users (PII isolated to owner & bootstrapped admin)
+    match /registeredUsers/{uid} {
+      allow get: if isValidId(uid) && (isBootstrappedAdmin() || (isVerified() && request.auth.uid == uid));
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(uid)
+        && isVerified()
+        && request.auth.uid == uid
+        && isValidRegisteredUser(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time;
+      allow update: if isValidId(uid)
+        && isVerified()
+        && request.auth.uid == uid
+        && isValidRegisteredUser(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastLoginAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'lastLoginAt']);
+      allow delete: if false;
+    }
+  }
+}

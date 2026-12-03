@@ -1,0 +1,516 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator account record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120,
+          "description": "Verified administrator email."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 20,
+          "description": "Administrative role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "RegisteredUser": {
+      "title": "RegisteredUser",
+      "description": "User account profile recorded when signing in with Google.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120,
+          "description": "Verified Google account email."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Google account display name."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Google profile photo URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "First sign-in server timestamp."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Most recent sign-in server timestamp."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "lastLoginAt"]
+    },
+    "GeneralSettings": {
+      "title": "GeneralSettings",
+      "description": "Meeting schedule defaults and application settings.",
+      "type": "object",
+      "properties": {
+        "habitualDays": {
+          "type": "array",
+          "description": "Weekday indices (0=Sun..6=Sat) for regular meetings."
+        },
+        "meetingTime": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]{2}:[0-9]{2}$",
+          "description": "Default meeting start time (HH:MM)."
+        },
+        "organizationName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Congregation or team display name."
+        },
+        "extraAssignmentTypes": {
+          "type": "array",
+          "description": "Configurable default extra assignment labels."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether schedule configuration is viewable."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["habitualDays", "meetingTime", "organizationName", "extraAssignmentTypes", "isPublic", "updatedAt"]
+    },
+    "MeetingException": {
+      "title": "MeetingException",
+      "description": "Canceled or special meeting date exception.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date YYYY-MM-DD."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["cancel", "special"],
+          "maxLength": 16,
+          "description": "Whether the date is canceled or a special meeting."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Reason or title of the exception."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether exception is viewable in the schedule."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["date", "type", "label", "isPublic", "createdAt", "updatedAt"]
+    },
+    "TaskDefinition": {
+      "title": "TaskDefinition",
+      "description": "Technical responsibility column (e.g., Video, Audio, Plataforma).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Task display name."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Display column order."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the task is currently active."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether task definition is viewable in schedule."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["name", "order", "active", "isPublic", "createdAt", "updatedAt"]
+    },
+    "TeamPerson": {
+      "title": "TeamPerson",
+      "description": "Team member eligible for technical and meeting assignments.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Display name."
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Consistent hex badge color."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the member is currently active."
+        },
+        "joinedAt": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Join date YYYY-MM-DD."
+        },
+        "enabledTaskIds": {
+          "type": "array",
+          "description": "List of task IDs this member is qualified to perform."
+        },
+        "unavailableDates": {
+          "type": "array",
+          "description": "List of YYYY-MM-DD dates when the member is unavailable."
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Alternative name spellings for PDF AI matching."
+        },
+        "workloadPercent": {
+          "type": "integer",
+          "enum": [25, 50, 75, 100],
+          "description": "Target task workload percentage (100=normal, 75, 50, 25)."
+        },
+        "workloadNote": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional reason for reduced workload (e.g., injury, paternity)."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether display name and color are viewable in schedule."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "active",
+        "joinedAt",
+        "enabledTaskIds",
+        "unavailableDates",
+        "aliases",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MeetingRecord": {
+      "title": "MeetingRecord",
+      "description": "Scheduled meeting with technical task assignments and additional program assignments.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date YYYY-MM-DD."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional meeting label or special title."
+        },
+        "isSpecial": {
+          "type": "boolean",
+          "description": "Whether this is a special meeting outside habitual weekdays."
+        },
+        "assignments": {
+          "type": "array",
+          "description": "List of technical assignments for this meeting."
+        },
+        "additionalAssignments": {
+          "type": "array",
+          "description": "List of non-technical program assignments imported from PDF or added manually."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether this meeting schedule is viewable."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": [
+        "date",
+        "title",
+        "isSpecial",
+        "assignments",
+        "additionalAssignments",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Change history record for imports, schedule generations, and manual edits.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "schedule_generate",
+            "assignment_edit",
+            "pdf_import",
+            "person_change",
+            "config_change",
+            "seed_data",
+            "schedule_archive",
+            "schedule_clear"
+          ],
+          "maxLength": 40,
+          "description": "Type of administrative action."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Human-readable description of the change."
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email of administrator performing the action."
+        },
+        "affectedDates": {
+          "type": "array",
+          "description": "List of affected YYYY-MM-DD dates."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": ["action", "summary", "actorEmail", "affectedDates", "createdAt"]
+    },
+    "ScheduleSnapshot": {
+      "title": "ScheduleSnapshot",
+      "description": "Archived historical snapshot of a meeting schedule.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Human-readable name for the archived schedule."
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["archived_before_clear", "manual_snapshot"],
+          "maxLength": 40,
+          "description": "Reason the snapshot was stored."
+        },
+        "clearMode": {
+          "type": "string",
+          "enum": ["delete_all", "clear_tech_only", "none"],
+          "maxLength": 32,
+          "description": "Clear action associated with this snapshot."
+        },
+        "dateFrom": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "First meeting date included."
+        },
+        "dateTo": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Last meeting date included."
+        },
+        "meetingCount": {
+          "type": "integer",
+          "description": "Total number of meetings stored in snapshot."
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email of administrator who created the snapshot."
+        },
+        "tasksSnapshot": {
+          "type": "array",
+          "description": "Task columns active when snapshot was taken."
+        },
+        "peopleSnapshot": {
+          "type": "array",
+          "description": "People names and colors referenced in snapshot."
+        },
+        "meetings": {
+          "type": "array",
+          "description": "Archived meeting rows with technical and additional assignments."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether snapshot history is viewable in schedule history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": [
+        "label",
+        "reason",
+        "clearMode",
+        "dateFrom",
+        "dateTo",
+        "meetingCount",
+        "actorEmail",
+        "tasksSnapshot",
+        "peopleSnapshot",
+        "meetings",
+        "isPublic",
+        "createdAt"
+      ]
+    },
+    "MicrofonistaPerson": {
+      "title": "MicrofonistaPerson",
+      "description": "Available microphone handler listed by priority group for reference and PNG export.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the available microphone handler."
+        },
+        "group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Availability group (e.g., Prioridad, Ministeriales)."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Sort position within the group."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional short availability note."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the availability list entry is publicly viewable."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["name", "group", "order", "isPublic", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administrators."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/GeneralSettings" },
+      "description": "General meeting configuration document."
+    },
+    "/meetingExceptions/{exceptionId}": {
+      "schema": { "$ref": "#/entities/MeetingException" },
+      "description": "Canceled or special meeting dates."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskDefinition" },
+      "description": "Configurable technical tasks."
+    },
+    "/people/{personId}": {
+      "schema": { "$ref": "#/entities/TeamPerson" },
+      "description": "Team members and availability."
+    },
+    "/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/MeetingRecord" },
+      "description": "Meeting schedule documents keyed by YYYY-MM-DD."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable change history logs."
+    },
+    "/scheduleSnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ScheduleSnapshot" },
+      "description": "Archived meeting schedule snapshots for history viewing and restoration."
+    },
+    "/microfonistas/{personId}": {
+      "schema": { "$ref": "#/entities/MicrofonistaPerson" },
+      "description": "Available microphone handlers grouped by priority."
+    },
+    "/registeredUsers/{uid}": {
+      "schema": { "$ref": "#/entities/RegisteredUser" },
+      "description": "Google-authenticated user profiles for administrator authorization."
+    }
+  }
+}
