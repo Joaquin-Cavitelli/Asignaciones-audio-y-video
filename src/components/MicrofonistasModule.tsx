@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   Download,
   GripVertical,
@@ -27,12 +28,14 @@ interface MicrofonistasModuleProps {
   microfonistas: MicrofonistaPerson[];
   isAdmin: boolean;
   actorEmail: string;
+  onBackToSchedule?: () => void;
 }
 
 export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
   microfonistas,
   isAdmin,
   actorEmail,
+  onBackToSchedule,
 }) => {
   // Per-group quick inline add state
   const [newNameByGroup, setNewNameByGroup] = useState<Record<string, string>>({});
@@ -332,27 +335,40 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Microfonistas
           </h1>
         </div>
 
-        {isAdmin && microfonistas.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+        {isAdmin ? (
+          microfonistas.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setCustomModalOpen(true);
+                }}
+                className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                Nuevo grupo
+              </button>
+            </div>
+          )
+        ) : (
+          onBackToSchedule && (
             <button
               type="button"
-              onClick={() => {
-                setErrorMsg(null);
-                setCustomModalOpen(true);
-              }}
-              className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              onClick={onBackToSchedule}
+              className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              Nuevo grupo
+              <ArrowLeft className="w-4 h-4 text-slate-600" />
+              Volver a asignados
             </button>
-          </div>
+          )
         )}
       </div>
 

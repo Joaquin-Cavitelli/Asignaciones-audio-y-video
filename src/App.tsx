@@ -321,6 +321,7 @@ function MainApp() {
               microfonistas={microfonistas}
               isAdmin={isAdmin}
               actorEmail={actorEmail}
+              onBackToSchedule={() => setActiveTab('schedule')}
             />
           )}
 

@@ -181,7 +181,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${isAdmin ? 'pb-18' : 'pb-24'} lg:pb-8`}>
+      <div className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${isAdmin ? 'pb-18' : 'pb-6'} lg:pb-8`}>
         {/* Desktop Top Breadcrumb Bar */}
         <div className="hidden lg:flex h-16 px-8 bg-white border-b border-slate-200 items-center justify-between gap-8 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
@@ -216,8 +216,8 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (h-14 = 56px) */}
-      {isAdmin ? (
+      {/* Mobile Bottom Navigation Bar (admin only) */}
+      {isAdmin && (
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center">
           {(['schedule', 'generator', 'pdf', 'people'] as NavTab[]).map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
@@ -249,30 +249,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             <Menu className="w-5 h-5" />
             <span className="text-[10px] leading-none">Más</span>
           </button>
-        </nav>
-      ) : (
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-20 bg-slate-900 border-t border-slate-800 shadow-[0_-4px_18px_rgba(15,23,42,0.12)] grid grid-cols-2 gap-2 px-2.5 py-2 items-center">
-          {(['schedule', 'microfonistas'] as NavTab[]).map((tabId) => {
-            const item = NAV_ITEMS.find((i) => i.id === tabId)!;
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            const label = tabId === 'schedule' ? 'Agenda' : 'Microfonistas';
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`h-full w-full rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white font-medium'
-                }`}
-              >
-                <Icon className="w-6 h-6" />
-                <span className="text-xs leading-none">{label}</span>
-              </button>
-            );
-          })}
         </nav>
       )}
 

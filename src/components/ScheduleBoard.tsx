@@ -9,6 +9,7 @@ import {
   Info,
   Lock,
   LogIn,
+  Mic,
   Pencil,
   Plus,
   RotateCcw,
@@ -101,7 +102,7 @@ interface ScheduleBoardProps {
   authLoading?: boolean;
   onAdminSignIn?: () => void;
   actorEmail: string;
-  onNavigateTab: (tab: 'generator' | 'pdf' | 'people' | 'settings') => void;
+  onNavigateTab: (tab: 'generator' | 'pdf' | 'people' | 'microfonistas' | 'settings') => void;
 }
 
 function formatSnapshotTimestampEs(ts: unknown): string {
@@ -1554,7 +1555,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   if (sourceMeetings.length === 0) {
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
               {isAdmin ? 'Cronograma de Reuniones' : 'Asignaciones'}
@@ -1566,14 +1567,23 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
             </p>
           </div>
 
-          {isAdmin && (
+          {isAdmin ? (
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Archive className="w-4 h-4" />
               Archivador ({snapshots.length})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('microfonistas')}
+              className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Mic className="w-4 h-4 text-slate-600" />
+              Microfonistas
             </button>
           )}
         </div>
@@ -1919,17 +1929,28 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
             </div>
           </>
         ) : (
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                Asignaciones
-              </h1>
-              <p className="text-sm text-slate-500 mt-0.5">
-                {todayLongLabel}
-              </p>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                  Asignaciones
+                </h1>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  {todayLongLabel}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('microfonistas')}
+                className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Mic className="w-4 h-4 text-slate-600" />
+                Microfonistas
+              </button>
             </div>
 
-            <div className="flex items-center justify-between sm:justify-end gap-2">
+            <div className="flex items-center justify-between gap-2">
               {viewerIdentity !== null &&
                 viewerSelectablePeople.length > 0 && (
                   viewerIdentity.mode === 'person' && resolvedViewerFocus ? (
