@@ -181,7 +181,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0 pb-18 lg:pb-8">
+      <div className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${isAdmin ? 'pb-18' : 'pb-22'} lg:pb-8`}>
         {/* Desktop Top Breadcrumb Bar */}
         <div className="hidden lg:flex h-16 px-8 bg-white border-b border-slate-200 items-center justify-between gap-8 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
@@ -251,7 +251,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
         </nav>
       ) : (
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 items-center">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[68px] bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 gap-1.5 px-2 py-1.5 items-center">
           {(['schedule', 'microfonistas'] as NavTab[]).map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
             const Icon = item.icon;
@@ -262,12 +262,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`h-full flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                  isActive ? 'text-slate-900 font-semibold' : 'text-slate-500'
+                className={`h-full w-full rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-slate-100 text-slate-900 font-semibold'
+                    : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800 font-medium'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] leading-none">{label}</span>
+                <Icon className="w-[22px] h-[22px]" />
+                <span className="text-xs leading-none">{label}</span>
               </button>
             );
           })}
