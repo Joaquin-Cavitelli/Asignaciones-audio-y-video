@@ -29,6 +29,13 @@ interface MicrofonistasModuleProps {
   actorEmail: string;
 }
 
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
   microfonistas,
   isAdmin,
@@ -405,187 +412,223 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-          {displayGroups.map((g) => (
-            <section
-              key={g.group}
-              className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
-            >
-              {/* Card Header */}
-              <div className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-3">
-                <h2 className="text-sm font-bold tracking-tight text-slate-900">
-                  {g.group}
-                </h2>
-                <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
-                  {g.items.length} {g.items.length === 1 ? 'disponible' : 'disponibles'}
-                  {canDragRows && g.items.length > 1 ? ' · Arrastrá para ordenar' : ''}
-                </span>
-              </div>
+          {displayGroups.map((g) => {
+            const isPriorityGroup = g.group.trim().toLowerCase() === 'prioridad';
+            return (
+              <section
+                key={g.group}
+                className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4"
+              >
+                {/* Card Header */}
+                <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  <h2 className="text-base font-bold tracking-tight text-slate-900">
+                    {g.group}
+                  </h2>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
+                    {g.items.length} {g.items.length === 1 ? 'disponible' : 'disponibles'}
+                    {canDragRows && g.items.length > 1 ? ' · Arrastrá para ordenar' : ''}
+                  </span>
+                </div>
 
-              {/* Flush hairline-divided list */}
-              <div className="divide-y divide-slate-100">
+                {/* Member Cards Grid */}
                 {g.items.length === 0 ? (
-                  <div className="px-5 py-5 text-xs text-slate-500">
+                  <div className="py-4 text-xs text-slate-500">
                     No hay integrantes en {g.group}. Agregá uno abajo.
                   </div>
                 ) : (
-                  g.items.map((person, idx) => {
-                    const isEditing = editingId === person.id;
-                    const isDragging = draggingId === person.id;
-                    const isDropTarget =
-                      draggingGroup === g.group &&
-                      dragOverId === person.id &&
-                      draggingId !== person.id;
-                    const draggingIdx = draggingId
-                      ? g.items.findIndex((i) => i.id === draggingId)
-                      : -1;
-                    const dropPosition =
-                      isDropTarget && draggingIdx !== -1 && idx < draggingIdx ? 'top' : 'bottom';
+                  <div className={isAdmin ? 'space-y-2' : 'grid grid-cols-2 gap-2.5'}>
+                    {g.items.map((person, idx) => {
+                      const isEditing = editingId === person.id;
+                      const isDragging = draggingId === person.id;
+                      const isDropTarget =
+                        draggingGroup === g.group &&
+                        dragOverId === person.id &&
+                        draggingId !== person.id;
+                      const draggingIdx = draggingId
+                        ? g.items.findIndex((i) => i.id === draggingId)
+                        : -1;
+                      const dropPosition =
+                        isDropTarget && draggingIdx !== -1 && idx < draggingIdx ? 'top' : 'bottom';
 
-                    return (
-                      <div
-                        key={person.id}
-                        data-mic-id={person.id}
-                        data-mic-group={g.group}
-                        draggable={canDragRows && !isEditing}
-                        onDragStart={(e) => {
-                          if (!canDragRows || isEditing) {
-                            e.preventDefault();
-                            return;
-                          }
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', person.id);
-                          setDraggingId(person.id);
-                          setDraggingGroup(g.group);
-                          setDragOverId(person.id);
-                        }}
-                        onDragOver={(e) => {
-                          if (draggingGroup !== g.group || !draggingId) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'move';
-                          if (dragOverId !== person.id) {
-                            setDragOverId(person.id);
-                          }
-                        }}
-                        onDrop={async (e) => {
-                          e.preventDefault();
-                          if (draggingGroup === g.group && draggingId) {
-                            await commitReorder(g.items, draggingId, person.id);
-                          }
-                          clearDragState();
-                        }}
-                        onDragEnd={clearDragState}
-                        className={`px-5 py-3 flex items-center justify-between gap-3 transition-colors ${
-                          isDragging
-                            ? 'opacity-50 bg-slate-50'
-                            : isDropTarget
-                            ? dropPosition === 'top'
-                              ? 'bg-slate-50 shadow-[inset_0_2px_0_0_#0f172a]'
-                              : 'bg-slate-50 shadow-[inset_0_-2px_0_0_#0f172a]'
-                            : isEditing
-                            ? 'bg-slate-50/80'
-                            : 'bg-white hover:bg-slate-50/60'
-                        }`}
-                      >
-                        {isEditing ? (
-                          <div className="flex-1 flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              maxLength={60}
-                              value={editingName}
-                              onChange={(e) => setEditingName(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveInlineEdit(person);
-                                } else if (e.key === 'Escape') {
-                                  setEditingId(null);
-                                }
-                              }}
-                              placeholder="Nombre..."
-                              className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm"
-                              autoFocus
-                            />
-                            <select
-                              value={editingGroup}
-                              onChange={(e) => setEditingGroup(e.target.value)}
-                              className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
+                      if (!isAdmin) {
+                        return (
+                          <div
+                            key={person.id}
+                            className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 flex items-center gap-2.5 min-w-0"
+                          >
+                            <span
+                              className={`w-8 h-8 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 ${
+                                isPriorityGroup
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-white border border-slate-200 text-slate-700'
+                              }`}
                             >
-                              {knownGroups.map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              maxLength={80}
-                              value={editingNotes}
-                              onChange={(e) => setEditingNotes(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveInlineEdit(person);
-                                } else if (e.key === 'Escape') {
-                                  setEditingId(null);
-                                }
-                              }}
-                              placeholder="Nota opcional"
-                              className="w-36 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
-                            />
-                            <button
-                              type="button"
-                              disabled={saving || !editingName.trim()}
-                              onClick={() => handleSaveInlineEdit(person)}
-                              className="h-9 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              Guardar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
-                              aria-label="Cancelar edición"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-3 min-w-0">
-                              {canDragRows && (
-                                <span
-                                  onTouchStart={() => handleTouchStart(person)}
-                                  onTouchMove={(e) => handleTouchMove(e, g.group)}
-                                  onTouchEnd={() => handleTouchEnd(g.items, g.group)}
-                                  title="Arrastrar para reordenar"
-                                  aria-label={`Arrastrar a ${person.name}`}
-                                  className="touch-none p-1 -ml-1 text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0"
-                                >
-                                  <GripVertical className="w-4 h-4" />
-                                </span>
+                              {getInitials(person.name)}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-semibold text-slate-900 truncate leading-tight">
+                                {person.name}
+                              </div>
+                              {person.notes && (
+                                <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {person.notes}
+                                </div>
                               )}
-                              <span className="text-xs font-semibold text-slate-400 tabular-nums w-5 text-right shrink-0">
-                                {idx + 1}.
-                              </span>
-                              <div className="flex items-baseline gap-1.5 min-w-0">
-                                <span className="text-sm font-semibold text-slate-900 truncate">
-                                  {person.name}
-                                </span>
-                                {person.notes && (
-                                  <span className="text-xs text-slate-500 truncate">
-                                    · {person.notes}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={person.id}
+                          data-mic-id={person.id}
+                          data-mic-group={g.group}
+                          draggable={canDragRows && !isEditing}
+                          onDragStart={(e) => {
+                            if (!canDragRows || isEditing) {
+                              e.preventDefault();
+                              return;
+                            }
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', person.id);
+                            setDraggingId(person.id);
+                            setDraggingGroup(g.group);
+                            setDragOverId(person.id);
+                          }}
+                          onDragOver={(e) => {
+                            if (draggingGroup !== g.group || !draggingId) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverId !== person.id) {
+                              setDragOverId(person.id);
+                            }
+                          }}
+                          onDrop={async (e) => {
+                            e.preventDefault();
+                            if (draggingGroup === g.group && draggingId) {
+                              await commitReorder(g.items, draggingId, person.id);
+                            }
+                            clearDragState();
+                          }}
+                          onDragEnd={clearDragState}
+                          className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                            isDragging
+                              ? 'opacity-50 border-slate-300 bg-slate-100'
+                              : isDropTarget
+                              ? dropPosition === 'top'
+                                ? 'border-slate-300 bg-slate-100/80 shadow-[inset_0_2px_0_0_#0f172a]'
+                                : 'border-slate-300 bg-slate-100/80 shadow-[inset_0_-2px_0_0_#0f172a]'
+                              : isEditing
+                              ? 'border-slate-300 bg-slate-50'
+                              : 'border-slate-200/80 bg-slate-50/60 hover:bg-slate-50'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <div className="flex-1 flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={60}
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveInlineEdit(person);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                  }
+                                }}
+                                placeholder="Nombre..."
+                                className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                                autoFocus
+                              />
+                              <select
+                                value={editingGroup}
+                                onChange={(e) => setEditingGroup(e.target.value)}
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
+                              >
+                                {knownGroups.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                maxLength={80}
+                                value={editingNotes}
+                                onChange={(e) => setEditingNotes(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveInlineEdit(person);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                  }
+                                }}
+                                placeholder="Nota opcional"
+                                className="w-36 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={saving || !editingName.trim()}
+                                onClick={() => handleSaveInlineEdit(person)}
+                                className="h-9 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Guardar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(null)}
+                                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
+                                aria-label="Cancelar edición"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {canDragRows && (
+                                  <span
+                                    onTouchStart={() => handleTouchStart(person)}
+                                    onTouchMove={(e) => handleTouchMove(e, g.group)}
+                                    onTouchEnd={() => handleTouchEnd(g.items, g.group)}
+                                    title="Arrastrar para reordenar"
+                                    aria-label={`Arrastrar a ${person.name}`}
+                                    className="touch-none p-1 -ml-1 text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0"
+                                  >
+                                    <GripVertical className="w-4 h-4" />
                                   </span>
                                 )}
+                                <span
+                                  className={`w-7 h-7 rounded-lg text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                                    isPriorityGroup
+                                      ? 'bg-slate-900 text-white'
+                                      : 'bg-white border border-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {getInitials(person.name)}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm font-semibold text-slate-900 truncate leading-tight">
+                                    {person.name}
+                                  </div>
+                                  {person.notes && (
+                                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                      {person.notes}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
 
-                            {isAdmin && (
                               <div className="flex items-center gap-0.5 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => startEditing(person)}
-                                  className="p-2 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer"
                                   title="Editar nombre"
                                   aria-label={`Editar a ${person.name}`}
                                 >
@@ -602,46 +645,46 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                   <Trash2 className="w-4 h-4" />
                                 </button>
                               </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
-              </div>
 
-              {/* Inline Add Form per Group */}
-              {isAdmin && (
-                <form
-                  onSubmit={(e) => handleQuickAdd(e, g.group)}
-                  className="px-5 py-3.5 bg-slate-50/50 border-t border-slate-100 flex gap-2"
-                >
-                  <input
-                    type="text"
-                    maxLength={60}
-                    value={newNameByGroup[g.group] || ''}
-                    onChange={(e) =>
-                      setNewNameByGroup((prev) => ({
-                        ...prev,
-                        [g.group]: e.target.value,
-                      }))
-                    }
-                    placeholder={`Agregar a ${g.group}...`}
-                    className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm"
-                  />
-                  <button
-                    type="submit"
-                    disabled={saving || !(newNameByGroup[g.group] || '').trim()}
-                    className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                {/* Inline Add Form per Group */}
+                {isAdmin && (
+                  <form
+                    onSubmit={(e) => handleQuickAdd(e, g.group)}
+                    className="pt-2 border-t border-slate-100 flex gap-2"
                   >
-                    <Plus className="w-4 h-4" />
-                    Agregar
-                  </button>
-                </form>
-              )}
-            </section>
-          ))}
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={newNameByGroup[g.group] || ''}
+                      onChange={(e) =>
+                        setNewNameByGroup((prev) => ({
+                          ...prev,
+                          [g.group]: e.target.value,
+                        }))
+                      }
+                      placeholder={`Agregar a ${g.group}...`}
+                      className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={saving || !(newNameByGroup[g.group] || '').trim()}
+                      className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Agregar
+                    </button>
+                  </form>
+                )}
+              </section>
+            );
+          })}
         </div>
       )}
 

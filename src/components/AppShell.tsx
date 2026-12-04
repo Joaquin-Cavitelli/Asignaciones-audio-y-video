@@ -181,7 +181,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${isAdmin ? 'pb-18' : 'pb-22'} lg:pb-8`}>
+      <div className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${isAdmin ? 'pb-18' : 'pb-24'} lg:pb-8`}>
         {/* Desktop Top Breadcrumb Bar */}
         <div className="hidden lg:flex h-16 px-8 bg-white border-b border-slate-200 items-center justify-between gap-8 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
@@ -251,7 +251,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
         </nav>
       ) : (
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[68px] bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 gap-1.5 px-2 py-1.5 items-center">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-20 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 gap-2 px-2.5 py-2 items-center">
           {(['schedule', 'microfonistas'] as NavTab[]).map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
             const Icon = item.icon;
@@ -268,7 +268,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800 font-medium'
                 }`}
               >
-                <Icon className="w-[22px] h-[22px]" />
+                <Icon className="w-6 h-6" />
                 <span className="text-xs leading-none">{label}</span>
               </button>
             );
