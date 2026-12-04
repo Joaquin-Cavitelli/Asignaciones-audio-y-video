@@ -251,7 +251,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
         </nav>
       ) : (
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-20 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 gap-2 px-2.5 py-2 items-center">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-20 bg-slate-900 border-t border-slate-800 shadow-[0_-4px_18px_rgba(15,23,42,0.12)] grid grid-cols-2 gap-2 px-2.5 py-2 items-center">
           {(['schedule', 'microfonistas'] as NavTab[]).map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
             const Icon = item.icon;
@@ -264,8 +264,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={() => onSelectTab(item.id)}
                 className={`h-full w-full rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-slate-100 text-slate-900 font-semibold'
-                    : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800 font-medium'
+                    ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white font-medium'
                 }`}
               >
                 <Icon className="w-6 h-6" />
