@@ -59,6 +59,19 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function truncateToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let out = text;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
+
 export async function exportMicrofonistasAsPng(params: {
   microfonistas: MicrofonistaPerson[];
   fileName?: string;
@@ -87,45 +100,51 @@ export async function exportMicrofonistasAsPng(params: {
     throw new Error('Tu navegador no permite generar imágenes.');
   }
 
-  let maxNameW = 240;
-  mCtx.font = `500 14px ${fontFamily}`;
+  const cardInnerPadX = 20;
+  let maxRowContentW = 280;
+
   for (const g of groups) {
+    mCtx.font = `700 13px ${fontFamily}`;
+    const headerCountLabel = `${g.items.length} ${g.items.length === 1 ? 'disponible' : 'disponibles'}`;
+    const headerW = mCtx.measureText(g.group).width + mCtx.measureText(headerCountLabel).width + 64;
+    if (headerW > maxRowContentW) maxRowContentW = headerW;
+
     for (const item of g.items) {
-      const label = item.notes?.trim() ? `${item.name} · ${item.notes.trim()}` : item.name;
-      const w = mCtx.measureText(label).width + 36;
-      if (w > maxNameW) maxNameW = w;
+      mCtx.font = `600 14px ${fontFamily}`;
+      let w = mCtx.measureText(item.name).width;
+      if (item.notes && item.notes.trim()) {
+        mCtx.font = `400 12.5px ${fontFamily}`;
+        w += mCtx.measureText(`  ·  ${item.notes.trim()}`).width;
+      }
+      if (w > maxRowContentW) maxRowContentW = w;
     }
   }
 
-  const outerPad = 20;
-  const sideLabelW = 54;
-  const nameColW = Math.min(460, Math.max(300, Math.ceil(maxNameW)));
-  const blockW = sideLabelW + nameColW;
-  const canvasW = outerPad * 2 + blockW;
+  const outerPad = 24;
+  const cardW = Math.min(540, Math.max(400, Math.ceil(maxRowContentW + cardInnerPadX * 2)));
+  const canvasW = outerPad * 2 + cardW;
 
-  const titleBoxH = 46;
-  const sectionGap = 16;
-  const rowH = 38;
+  const topHeaderH = 38;
+  const headerBottomGap = 14;
+  const cardHeaderH = 42;
+  const rowH = 40;
+  const cardGap = 16;
 
-  const groupBlocks = groups.map((g) => {
-    mCtx.font = `700 13px ${fontFamily}`;
-    const minRotatedHeight = Math.ceil(mCtx.measureText(g.group).width) + 32;
-    const rowsHeight = g.items.length * rowH;
-    const blockH = Math.max(rowsHeight, minRotatedHeight);
-    const effectiveRowH = blockH / g.items.length;
+  const groupLayouts = groups.map((g) => {
+    const bodyH = g.items.length * rowH;
+    const cardH = cardHeaderH + bodyH;
     return {
       group: g.group,
       items: g.items,
-      blockH,
-      effectiveRowH,
+      cardH,
     };
   });
 
-  const totalGroupsH =
-    groupBlocks.reduce((acc, g) => acc + g.blockH, 0) +
-    Math.max(0, groupBlocks.length - 1) * sectionGap;
+  const totalCardsH =
+    groupLayouts.reduce((acc, g) => acc + g.cardH, 0) +
+    Math.max(0, groupLayouts.length - 1) * cardGap;
 
-  const canvasH = outerPad * 2 + titleBoxH + sectionGap + totalGroupsH;
+  const canvasH = outerPad * 2 + topHeaderH + headerBottomGap + totalCardsH;
 
   const dpr = 2;
   const canvas = document.createElement('canvas');
@@ -138,89 +157,130 @@ export async function exportMicrofonistasAsPng(params: {
   }
   ctx.scale(dpr, dpr);
 
-  // Pure white background (no colored fills)
-  ctx.fillStyle = '#FFFFFF';
+  // Page canvas background matching app slate-50
+  ctx.fillStyle = '#F8FAFC';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
-  // Top Header Box: "Microfonistas"
-  const titleX = outerPad;
-  const titleY = outerPad;
-  drawRoundedRect(ctx, titleX, titleY, blockW, titleBoxH, 12);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1.25;
-  ctx.stroke();
+  const totalCount = groups.reduce((acc, g) => acc + g.items.length, 0);
 
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `700 16px ${fontFamily}`;
-  ctx.textAlign = 'center';
+  // Top editorial title row
+  const headerX = outerPad;
+  const headerY = outerPad;
   ctx.textBaseline = 'middle';
-  ctx.fillText('Microfonistas', titleX + blockW / 2, titleY + titleBoxH / 2 + 0.5);
 
-  // Group Blocks (pure white, clean lines)
-  let curY = titleY + titleBoxH + sectionGap;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `700 20px ${fontFamily}`;
+  ctx.fillText('Microfonistas', headerX + 2, headerY + topHeaderH / 2);
 
-  for (const gb of groupBlocks) {
-    const bx = outerPad;
-    const by = curY;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#64748B';
+  ctx.font = `500 12px ${fontFamily}`;
+  ctx.fillText(
+    `${totalCount} ${totalCount === 1 ? 'integrante' : 'integrantes'}`,
+    headerX + cardW - 2,
+    headerY + topHeaderH / 2 + 1
+  );
 
+  // Group Cards
+  let curY = headerY + topHeaderH + headerBottomGap;
+
+  for (const gl of groupLayouts) {
+    const cx = outerPad;
+    const cy = curY;
+
+    // Subtle soft shadow behind card
     ctx.save();
-    drawRoundedRect(ctx, bx, by, blockW, gb.blockH, 12);
+    ctx.shadowColor = 'rgba(15, 23, 42, 0.04)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    drawRoundedRect(ctx, cx, cy, cardW, gl.cardH, 14);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.clip();
-
-    // Vertical divider separating left rotated group label
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(bx + sideLabelW, by, 1.25, gb.blockH);
-
-    // Subtle horizontal row dividers on the right column
-    ctx.fillStyle = '#CBD5E1';
-    for (let i = 1; i < gb.items.length; i++) {
-      const lineY = Math.round(by + i * gb.effectiveRowH);
-      ctx.fillRect(bx + sideLabelW, lineY, nameColW, 1);
-    }
-
-    // Rotated vertical group title (dark text on white background)
-    ctx.save();
-    ctx.translate(bx + sideLabelW / 2, by + gb.blockH / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = '#0F172A';
-    ctx.font = `700 13px ${fontFamily}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(gb.group, 0, 0);
     ctx.restore();
 
-    // Rows (names only, no numbers)
+    // Clipped card contents
+    ctx.save();
+    drawRoundedRect(ctx, cx, cy, cardW, gl.cardH, 14);
+    ctx.clip();
+
+    // Card header strip
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(cx, cy, cardW, cardHeaderH);
+
+    // Header bottom divider
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(cx, cy + cardHeaderH - 1, cardW, 1);
+
+    // Group Title & Count
     ctx.textBaseline = 'middle';
-    gb.items.forEach((item, idx) => {
-      const rowCenterY = by + idx * gb.effectiveRowH + gb.effectiveRowH / 2 + 0.5;
-      const textX = bx + sideLabelW + 16;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 13px ${fontFamily}`;
+    ctx.fillText(gl.group, cx + cardInnerPadX, cy + cardHeaderH / 2 + 0.5);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#64748B';
+    ctx.font = `500 11.5px ${fontFamily}`;
+    ctx.fillText(
+      `${gl.items.length} ${gl.items.length === 1 ? 'disponible' : 'disponibles'}`,
+      cx + cardW - cardInnerPadX,
+      cy + cardHeaderH / 2 + 0.5
+    );
+
+    // Rows
+    const maxRowTextW = cardW - cardInnerPadX * 2;
+
+    gl.items.forEach((item, idx) => {
+      const rowY = cy + cardHeaderH + idx * rowH;
+
+      if (idx > 0) {
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillRect(cx + cardInnerPadX, rowY, cardW - cardInnerPadX * 2, 1);
+      }
+
+      const centerY = rowY + rowH / 2 + 0.5;
+      const textX = cx + cardInnerPadX;
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#0F172A';
-      ctx.font = `500 14px ${fontFamily}`;
-      ctx.fillText(item.name, textX, rowCenterY);
+      ctx.textBaseline = 'middle';
 
-      if (item.notes && item.notes.trim()) {
-        const nameW = ctx.measureText(`${item.name}  `).width;
-        ctx.fillStyle = '#64748B';
-        ctx.font = `400 12px ${fontFamily}`;
-        ctx.fillText(`· ${item.notes.trim()}`, textX + nameW, rowCenterY);
+      const noteText = item.notes?.trim() ? `· ${item.notes.trim()}` : '';
+
+      if (noteText) {
+        ctx.font = `600 14px ${fontFamily}`;
+        const rawNameW = ctx.measureText(item.name).width;
+        const maxNameW = Math.min(rawNameW, maxRowTextW * 0.68);
+        const safeName = truncateToWidth(ctx, item.name, maxNameW);
+        const actualNameW = ctx.measureText(safeName).width;
+
+        ctx.fillStyle = '#0F172A';
+        ctx.fillText(safeName, textX, centerY);
+
+        const gap = 8;
+        const availNoteW = Math.max(0, maxRowTextW - actualNameW - gap);
+        if (availNoteW > 24) {
+          ctx.font = `400 12px ${fontFamily}`;
+          ctx.fillStyle = '#64748B';
+          ctx.fillText(truncateToWidth(ctx, noteText, availNoteW), textX + actualNameW + gap, centerY);
+        }
+      } else {
+        ctx.font = `600 14px ${fontFamily}`;
+        ctx.fillStyle = '#0F172A';
+        ctx.fillText(truncateToWidth(ctx, item.name, maxRowTextW), textX, centerY);
       }
     });
 
     ctx.restore();
 
-    // Outer card border
-    drawRoundedRect(ctx, bx, by, blockW, gb.blockH, 12);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.25;
+    // Crisp card border matching Tailwind border-slate-200
+    drawRoundedRect(ctx, cx, cy, cardW, gl.cardH, 14);
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
     ctx.stroke();
 
-    curY += gb.blockH + sectionGap;
+    curY += gl.cardH + cardGap;
   }
 
   const blob = await new Promise<Blob | null>((resolve) =>

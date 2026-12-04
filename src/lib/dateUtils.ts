@@ -27,6 +27,21 @@ const MONTHS_SHORT_ES = [
   'DIC',
 ];
 
+const MONTHS_LONG_ES = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
 export function parseIsoDate(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
@@ -70,6 +85,14 @@ export function formatDayMonthEs(iso: string): string {
 export function formatFullDateEs(iso: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   return `${formatWeekdayEs(iso)} ${formatDayMonthEs(iso)}`;
+}
+
+export function formatLongDateEs(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const d = parseIsoDate(iso);
+  const weekday = WEEKDAYS_ES[d.getDay()] || '';
+  const month = MONTHS_LONG_ES[d.getMonth()] || '';
+  return `${weekday} ${d.getDate()} de ${month} de ${d.getFullYear()}`;
 }
 
 export function getWeekdayName(dayIndex: number): string {

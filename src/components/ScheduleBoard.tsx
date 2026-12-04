@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   CalendarPlus,
@@ -8,19 +8,21 @@ import {
   ImageDown,
   Info,
   Lock,
+  LogIn,
   Pencil,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
   User,
   UserCheck,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
   formatDayMonthEs,
   formatFullDateEs,
+  formatLongDateEs,
   formatWeekdayEs,
   getTodayIso,
 } from '../lib/dateUtils';
@@ -45,6 +47,48 @@ import type {
   TechnicalAssignment,
 } from '../types';
 
+type ViewerIdentity =
+  | { mode: 'person'; personId: string | null; name: string; color?: string }
+  | { mode: 'all' };
+
+const VIEWER_IDENTITY_STORAGE_KEY = 'gestor_viewer_identity_v1';
+
+function readStoredViewerIdentity(): ViewerIdentity | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(VIEWER_IDENTITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ViewerIdentity>;
+    if (parsed.mode === 'all') {
+      return { mode: 'all' };
+    }
+    if (parsed.mode === 'person' && typeof parsed.name === 'string' && parsed.name.trim()) {
+      return {
+        mode: 'person',
+        personId: typeof parsed.personId === 'string' && parsed.personId ? parsed.personId : null,
+        name: parsed.name.trim(),
+        color: typeof parsed.color === 'string' ? parsed.color : undefined,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredViewerIdentity(identity: ViewerIdentity | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!identity) {
+      window.localStorage.removeItem(VIEWER_IDENTITY_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(VIEWER_IDENTITY_STORAGE_KEY, JSON.stringify(identity));
+    }
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
 interface ScheduleBoardProps {
   meetings: MeetingRecord[];
   snapshots: ScheduleSnapshot[];
@@ -53,6 +97,9 @@ interface ScheduleBoardProps {
   organizationName: string;
   extraAssignmentTypes?: string[];
   isAdmin: boolean;
+  authReady?: boolean;
+  authLoading?: boolean;
+  onAdminSignIn?: () => void;
   actorEmail: string;
   onNavigateTab: (tab: 'generator' | 'pdf' | 'people' | 'settings') => void;
 }
@@ -83,6 +130,9 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   organizationName,
   extraAssignmentTypes,
   isAdmin,
+  authReady = true,
+  authLoading = false,
+  onAdminSignIn,
   actorEmail,
   onNavigateTab,
 }) => {
@@ -93,14 +143,17 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
         : DEFAULT_EXTRA_ASSIGNMENT_TYPES,
     [extraAssignmentTypes]
   );
-  const [searchQuery, setSearchQuery] = useState('');
-  const [periodFilter, setPeriodFilter] = useState<'all' | 'upcoming' | 'past'>('all');
+  const [periodFilter, setPeriodFilter] = useState<'upcoming' | 'past'>('upcoming');
   const [personalMode, setPersonalMode] = useState(false);
   const [personalFocus, setPersonalFocus] = useState<{
     personId: string | null;
     name: string;
     color?: string;
   } | null>(null);
+  const [viewerIdentity, setViewerIdentity] = useState<ViewerIdentity | null>(() =>
+    readStoredViewerIdentity()
+  );
+  const [pickingViewerIdentity, setPickingViewerIdentity] = useState(false);
   const [selectedMeeting, setSelectedMeeting] = useState<MeetingRecord | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [editingMeeting, setEditingMeeting] = useState<MeetingRecord | null>(null);
@@ -141,17 +194,97 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     Array<{ id: string; date: string; personId: string; personName: string; assignmentType: string }>
   >([]);
 
+  const todayIso = getTodayIso();
+  const todayLongLabel = useMemo(() => formatLongDateEs(todayIso), [todayIso]);
+
   const activeTasks = useMemo(
     () => tasks.filter((t) => t.active).sort((a, b) => a.order - b.order),
     [tasks]
   );
 
+  // Merge active team members with archived peopleSnapshot fallbacks so archived schedules always resolve names & colors
+  const effectivePeopleById = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; color: string; aliases?: string[] }>();
+    // Older snapshots first so newer snapshots and live people override
+    for (let i = snapshots.length - 1; i >= 0; i -= 1) {
+      for (const p of snapshots[i].peopleSnapshot || []) {
+        if (p.id) {
+          map.set(p.id, { id: p.id, name: p.name, color: p.color });
+        }
+      }
+    }
+    for (const p of people) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [people, snapshots]);
+
   const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const meetingByDate = useMemo(() => new Map(meetings.map((m) => [m.date, m])), [meetings]);
+
+  // Admin live board meetings
   const boardMeetings = useMemo(
     () => meetings.filter(isScheduleBoardMeeting),
     [meetings]
   );
+
+  // Non-admin viewer meetings: strictly sourced from archived snapshots, ordered with next upcoming (including today) first
+  const archivedViewerMeetings = useMemo(() => {
+    const byDate = new Map<string, MeetingRecord>();
+    for (const snap of snapshots) {
+      for (const entry of snap.meetings || []) {
+        if (!entry.date || byDate.has(entry.date)) continue;
+        byDate.set(entry.date, {
+          id: `arch-${entry.date}`,
+          date: entry.date,
+          title: entry.title || '',
+          isSpecial: Boolean(entry.isSpecial),
+          assignments: entry.assignments || [],
+          additionalAssignments: entry.additionalAssignments || [],
+          isPublic: true,
+        });
+      }
+    }
+    const all = Array.from(byDate.values());
+    const upcomingOrToday = all
+      .filter((m) => m.date >= todayIso)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const past = all
+      .filter((m) => m.date < todayIso)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    return [...upcomingOrToday, ...past];
+  }, [snapshots, todayIso]);
+
+  const viewerTasks = useMemo(() => {
+    const map = new Map<string, TaskDefinition>();
+    for (const t of activeTasks) {
+      map.set(t.id, t);
+    }
+    const referencedTaskIds = new Set<string>();
+    for (const m of archivedViewerMeetings) {
+      for (const a of m.assignments) {
+        if (a.taskId) referencedTaskIds.add(a.taskId);
+      }
+    }
+    for (const snap of snapshots) {
+      for (const st of snap.tasksSnapshot || []) {
+        if (referencedTaskIds.has(st.id) && !map.has(st.id)) {
+          map.set(st.id, {
+            id: st.id,
+            name: st.name,
+            order: st.order,
+            active: true,
+            isPublic: true,
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.order - b.order);
+  }, [activeTasks, archivedViewerMeetings, snapshots]);
+
+  const displayedTasks = isAdmin ? activeTasks : viewerTasks;
+  const sourceMeetings = isAdmin ? boardMeetings : archivedViewerMeetings;
+
   const pendingExtraMeetingsCount = useMemo(
     () =>
       meetings.filter(
@@ -159,53 +292,102 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       ).length,
     [meetings]
   );
-  const todayIso = getTodayIso();
 
-  const filteredMeetings = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return boardMeetings.filter((m) => {
-      if (periodFilter === 'upcoming' && m.date < todayIso) return false;
-      if (periodFilter === 'past' && m.date >= todayIso) return false;
-
-      if (!q) return true;
-      const dateStr = formatFullDateEs(m.date).toLowerCase();
-      if (dateStr.includes(q) || m.date.includes(q) || m.title.toLowerCase().includes(q)) {
-        return true;
+  // Selectable team members for the non-admin identity picker
+  const viewerSelectablePeople = useMemo(() => {
+    const map = new Map<string, { key: string; personId: string | null; name: string; color?: string }>();
+    for (const p of people) {
+      if (p.active) {
+        map.set(`id:${p.id}`, {
+          key: `id:${p.id}`,
+          personId: p.id,
+          name: p.name,
+          color: p.color,
+        });
       }
-      const hasTechMatch = m.assignments.some((a) => {
-        const p = a.personId ? peopleById.get(a.personId) : null;
-        return p?.name.toLowerCase().includes(q);
-      });
-      const hasAddMatch = m.additionalAssignments.some(
-        (a) =>
-          a.personName.toLowerCase().includes(q) ||
-          a.assignmentType.toLowerCase().includes(q)
-      );
-      return hasTechMatch || hasAddMatch;
-    });
-  }, [boardMeetings, periodFilter, searchQuery, todayIso, peopleById]);
+    }
+    for (const m of archivedViewerMeetings) {
+      for (const a of m.assignments) {
+        if (!a.personId || map.has(`id:${a.personId}`)) continue;
+        const resolved = effectivePeopleById.get(a.personId);
+        if (resolved) {
+          map.set(`id:${resolved.id}`, {
+            key: `id:${resolved.id}`,
+            personId: resolved.id,
+            name: resolved.name,
+            color: resolved.color,
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [people, archivedViewerMeetings, effectivePeopleById]);
 
-  const isPersonalActive = personalMode && Boolean(personalFocus);
+  const resolvedViewerFocus = useMemo(() => {
+    if (isAdmin || !viewerIdentity || viewerIdentity.mode !== 'person') return null;
+    const livePerson = viewerIdentity.personId
+      ? effectivePeopleById.get(viewerIdentity.personId)
+      : undefined;
+    return {
+      personId: viewerIdentity.personId,
+      name: livePerson?.name || viewerIdentity.name,
+      color: livePerson?.color || viewerIdentity.color,
+    };
+  }, [isAdmin, viewerIdentity, effectivePeopleById]);
+
+  const activeFocus = isAdmin
+    ? personalMode
+      ? personalFocus
+      : null
+    : resolvedViewerFocus;
+  const isPersonalActive = Boolean(activeFocus);
 
   const matchesPersonalFocus = (personId?: string | null, personName?: string | null): boolean => {
-    if (!personalFocus) return true;
-    const validFocusId = Boolean(personalFocus.personId && personalFocus.personId !== 'unmatched');
+    if (!activeFocus) return true;
+    const validFocusId = Boolean(activeFocus.personId && activeFocus.personId !== 'unmatched');
     const validTargetId = Boolean(personId && personId !== 'unmatched');
     if (validFocusId && validTargetId) {
-      return personId === personalFocus.personId;
+      return personId === activeFocus.personId;
     }
-    const focusNorm = personalFocus.name.trim().toLowerCase();
+    const focusNorm = activeFocus.name.trim().toLowerCase();
     const targetNorm = (personName || '').trim().toLowerCase();
     if (!focusNorm || !targetNorm) return false;
     if (focusNorm === targetNorm) return true;
     if (validFocusId) {
-      const p = peopleById.get(personalFocus.personId!);
+      const p = effectivePeopleById.get(activeFocus.personId!);
       if (p?.aliases?.some((a) => a.trim().toLowerCase() === targetNorm)) {
         return true;
       }
     }
     return false;
   };
+
+  const selectViewerPerson = (entry: { personId: string | null; name: string; color?: string }) => {
+    const next: ViewerIdentity = {
+      mode: 'person',
+      personId: entry.personId,
+      name: entry.name,
+      color: entry.color,
+    };
+    setViewerIdentity(next);
+    writeStoredViewerIdentity(next);
+    setPickingViewerIdentity(false);
+  };
+
+  const selectViewerAll = () => {
+    const next: ViewerIdentity = { mode: 'all' };
+    setViewerIdentity(next);
+    writeStoredViewerIdentity(next);
+    setPickingViewerIdentity(false);
+  };
+
+  const filteredMeetings = useMemo(() => {
+    return sourceMeetings.filter((m) => {
+      if (periodFilter === 'upcoming' && m.date < todayIso) return false;
+      if (periodFilter === 'past' && m.date >= todayIso) return false;
+      return true;
+    });
+  }, [sourceMeetings, periodFilter, todayIso]);
 
   const togglePersonalPerson = (personId: string | null, name: string, color?: string) => {
     const cleanId = personId && personId !== 'unmatched' ? personId : null;
@@ -267,25 +449,32 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   }, [people, boardMeetings]);
 
   const personalCounts = useMemo(() => {
-    if (!isPersonalActive || !personalFocus) return { tech: 0, extra: 0 };
+    if (!isPersonalActive || !activeFocus) return { tech: 0, extra: 0, upcomingTotal: 0 };
     let tech = 0;
     let extra = 0;
+    let upcomingTotal = 0;
     for (const m of filteredMeetings) {
-      for (const task of activeTasks) {
+      let matchedInMeeting = false;
+      for (const task of displayedTasks) {
         const assignment = m.assignments.find((a) => a.taskId === task.id);
-        const p = assignment?.personId ? peopleById.get(assignment.personId) : null;
+        const p = assignment?.personId ? effectivePeopleById.get(assignment.personId) : null;
         if (p && matchesPersonalFocus(p.id, p.name)) {
           tech += 1;
+          matchedInMeeting = true;
         }
       }
       for (const add of m.additionalAssignments) {
         if (matchesPersonalFocus(add.personId, add.personName)) {
           extra += 1;
+          matchedInMeeting = true;
         }
       }
+      if (matchedInMeeting && m.date >= todayIso) {
+        upcomingTotal += 1;
+      }
     }
-    return { tech, extra };
-  }, [isPersonalActive, personalFocus, filteredMeetings, activeTasks, peopleById]);
+    return { tech, extra, upcomingTotal };
+  }, [isPersonalActive, activeFocus, filteredMeetings, displayedTasks, effectivePeopleById, todayIso]);
 
   const buildDefaultRangeLabel = () => {
     if (boardMeetings.length === 0) return 'Cronograma guardado';
@@ -1237,21 +1426,147 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     </>
   );
 
-  // Empty State when no published schedule meetings exist yet
-  if (boardMeetings.length === 0) {
+  const showViewerIdentityPrompt =
+    !isAdmin &&
+    authReady &&
+    (viewerIdentity === null || pickingViewerIdentity) &&
+    viewerSelectablePeople.length > 0;
+
+  const canDismissViewerModal = Boolean(pickingViewerIdentity && viewerIdentity !== null);
+
+  useEffect(() => {
+    if (!showViewerIdentityPrompt || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showViewerIdentityPrompt]);
+
+  const isDensePeopleGrid = viewerSelectablePeople.length > 10;
+
+  const renderViewerIdentityModal = () =>
+    showViewerIdentityPrompt ? (
+      <div className="fixed inset-0 z-50 bg-slate-50 overflow-hidden overscroll-none">
+        <section
+          className="w-full h-dvh bg-slate-50 flex flex-col justify-between px-4 py-4 sm:px-6 sm:py-6 overflow-hidden overscroll-none"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="w-full max-w-xl mx-auto flex items-start justify-between gap-3 shrink-0 pt-1">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                {organizationName || 'Gestor de Reuniones'}
+              </div>
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
+                Selecciona integrante
+              </h2>
+            </div>
+          </div>
+
+          <div className="w-full max-w-xl mx-auto flex-1 min-h-0 flex items-center justify-center py-3 overflow-hidden">
+            <div className="w-full max-h-full bg-white border border-slate-200 rounded-2xl shadow-xs p-3 sm:p-4 flex flex-col gap-3 overflow-hidden">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 overflow-hidden">
+                {viewerSelectablePeople.map((person) => {
+                  const isCurrent =
+                    viewerIdentity?.mode === 'person' &&
+                    ((person.personId && viewerIdentity.personId === person.personId) ||
+                      viewerIdentity.name.trim().toLowerCase() === person.name.trim().toLowerCase());
+                  return (
+                    <button
+                      key={person.key}
+                      type="button"
+                      onClick={() => selectViewerPerson(person)}
+                      className={`${
+                        isDensePeopleGrid ? 'min-h-[40px] px-2.5 py-1.5' : 'min-h-[46px] px-3 py-2.5'
+                      } rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+                        isCurrent
+                          ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-900 hover:bg-white hover:border-slate-300 hover:shadow-2xs'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                            isCurrent ? 'ring-2 ring-white/30' : 'border border-black/10'
+                          }`}
+                          style={{ backgroundColor: person.color || '#334155' }}
+                        />
+                        <span
+                          className={`${
+                            isDensePeopleGrid ? 'text-xs sm:text-sm' : 'text-sm'
+                          } font-semibold truncate`}
+                        >
+                          {person.name}
+                        </span>
+                      </span>
+                      {isCurrent && <Check className="w-4 h-4 shrink-0 text-white" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-2.5 border-t border-slate-100 shrink-0">
+                <button
+                  type="button"
+                  onClick={selectViewerAll}
+                  className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    viewerIdentity?.mode === 'all'
+                      ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>Ver cronograma general</span>
+                  {viewerIdentity?.mode === 'all' && <Check className="w-4 h-4 shrink-0" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="w-full max-w-xl mx-auto flex flex-col items-center gap-2 shrink-0 pb-1">
+            {canDismissViewerModal && (
+              <button
+                type="button"
+                onClick={() => setPickingViewerIdentity(false)}
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shadow-2xs"
+              >
+                Cancelar
+              </button>
+            )}
+
+            {onAdminSignIn && (
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={onAdminSignIn}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-600 hover:bg-slate-100/70 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Ingresar como administrador
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+    ) : null;
+
+  // Empty State when no published (admin) or archived (non-admin) schedule meetings exist yet
+  if (sourceMeetings.length === 0) {
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Cronograma de Reuniones
+              {isAdmin ? 'Cronograma de Reuniones' : 'Asignaciones'}
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Distribución técnica y asignaciones individuales del programa.
+              {isAdmin
+                ? 'Distribución técnica y asignaciones individuales del programa.'
+                : todayLongLabel}
             </p>
           </div>
 
-          {(snapshots.length > 0 || isAdmin) && (
+          {isAdmin && (
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
@@ -1271,14 +1586,27 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
         )}
 
         {!isAdmin ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center">
-            <CalendarPlus className="w-10 h-10 text-slate-400 mx-auto mb-3" />
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-3">
+            <CalendarPlus className="w-10 h-10 text-slate-400 mx-auto" />
             <h2 className="text-lg font-bold text-slate-900">
-              Aún no hay reuniones publicadas en el cronograma
+              Aún no hay cronogramas archivados
             </h2>
-            <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-              El administrador todavía no ha publicado fechas en el cronograma.
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Cuando el administrador archive un cronograma, podrás consultar aquí las próximas reuniones y el historial anterior.
             </p>
+            {viewerIdentity !== null && viewerSelectablePeople.length > 0 && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPickingViewerIdentity(true)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  {viewerIdentity.mode === 'person'
+                    ? `Identificado como ${resolvedViewerFocus?.name || viewerIdentity.name} · Cambiar`
+                    : 'Elegir integrante'}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-5">
@@ -1461,6 +1789,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
         )}
 
         {renderHistoryAndClearModals()}
+        {renderViewerIdentityModal()}
       </div>
     );
   }
@@ -1469,121 +1798,104 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     <div className="space-y-5">
       {/* Header & Controls */}
       <div className="flex flex-col gap-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Cronograma de Reuniones
-            </h1>
-            <p className="text-sm text-slate-500 mt-0.5 tabular-nums">
-              {filteredMeetings.length} reuniones · {activeTasks.length} responsabilidades técnicas
-              {isAdmin && pendingExtraMeetingsCount > 0 && (
-                <span className="text-amber-700 font-medium">
-                  {' '}
-                  · {pendingExtraMeetingsCount}{' '}
-                  {pendingExtraMeetingsCount === 1
-                    ? 'fecha con extras por generar'
-                    : 'fechas con extras por generar'}
-                </span>
-              )}
-            </p>
-          </div>
+        {isAdmin ? (
+          <>
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                  Cronograma de Reuniones
+                </h1>
+                <p className="text-sm text-slate-500 mt-0.5 tabular-nums">
+                  {filteredMeetings.length} reuniones · {activeTasks.length} responsabilidades técnicas
+                  {pendingExtraMeetingsCount > 0 && (
+                    <span className="text-amber-700 font-medium">
+                      {' '}
+                      · {pendingExtraMeetingsCount}{' '}
+                      {pendingExtraMeetingsCount === 1
+                        ? 'fecha con extras por generar'
+                        : 'fechas con extras por generar'}
+                    </span>
+                  )}
+                </p>
+              </div>
 
-          {/* Primary Schedule Actions: Personal Mode, Export Image, Archivador, Clear */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPersonalMode((prev) => {
-                  if (prev) setPersonalFocus(null);
-                  return !prev;
-                });
-              }}
-              aria-pressed={personalMode}
-              className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                personalMode
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <User className="w-4 h-4" />
-              Modo personal
-            </button>
+              {/* Primary Schedule Actions: Admin only controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPersonalMode((prev) => {
+                      if (prev) setPersonalFocus(null);
+                      return !prev;
+                    });
+                  }}
+                  aria-pressed={personalMode}
+                  className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    personalMode
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'border-slate-200 bg-white text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  <User className="w-4 h-4" />
+                  Modo personal
+                </button>
 
-            <button
-              type="button"
-              disabled={exportingImage || (filteredMeetings.length === 0 && boardMeetings.length === 0)}
-              onClick={handleDownloadCurrentImage}
-              className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <ImageDown className="w-4 h-4" />
-              {exportingImage ? 'Generando imagen...' : 'Descargar imagen'}
-            </button>
+                <button
+                  type="button"
+                  disabled={exportingImage || (filteredMeetings.length === 0 && boardMeetings.length === 0)}
+                  onClick={handleDownloadCurrentImage}
+                  className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <ImageDown className="w-4 h-4" />
+                  {exportingImage ? 'Generando imagen...' : 'Descargar imagen'}
+                </button>
 
-            {(snapshots.length > 0 || isAdmin) && (
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Archive className="w-4 h-4" />
-                Archivador ({snapshots.length})
-              </button>
-            )}
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Archive className="w-4 h-4" />
+                  Archivador ({snapshots.length})
+                </button>
 
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={openClearScheduleModal}
-                className="h-10 px-3.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                Borrar cronograma
-              </button>
-            )}
-          </div>
-        </div>
+                <button
+                  type="button"
+                  onClick={openClearScheduleModal}
+                  className="h-10 px-3.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Borrar cronograma
+                </button>
+              </div>
+            </div>
 
-        {/* Filter & Edit Controls Bar */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Search input */}
-          <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar persona o fecha..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-            />
-          </div>
+            {/* Filter & Edit Controls Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* Segmented Period Filter */}
+              <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-xl">
+                {(
+                  [
+                    { id: 'upcoming', label: 'Próximas' },
+                    { id: 'past', label: 'Anteriores' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPeriodFilter(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      periodFilter === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
 
-          {/* Segmented Period Filter */}
-          <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-xl">
-            {(
-              [
-                { id: 'all', label: 'Todas' },
-                { id: 'upcoming', label: 'Próximas' },
-                { id: 'past', label: 'Anteriores' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPeriodFilter(opt.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  periodFilter === opt.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-            {isAdmin && (
-              <>
+              <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
                 <button
                   type="button"
                   onClick={() => openExtraModal()}
@@ -1603,12 +1915,78 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                   <Plus className="w-4 h-4" />
                   Agregar fecha
                 </button>
-              </>
-            )}
-          </div>
-        </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Asignaciones
+              </h1>
+              <p className="text-sm text-slate-500 mt-0.5">
+                {todayLongLabel}
+              </p>
+            </div>
 
-        {personalMode && (
+            <div className="flex items-center justify-between sm:justify-end gap-2">
+              {viewerIdentity !== null &&
+                viewerSelectablePeople.length > 0 && (
+                  viewerIdentity.mode === 'person' && resolvedViewerFocus ? (
+                    <button
+                      type="button"
+                      onClick={() => setPickingViewerIdentity(true)}
+                      title="Cambiar integrante"
+                      className="h-10 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 inline-flex items-center gap-2 text-xs transition-colors cursor-pointer min-w-0"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: resolvedViewerFocus.color || '#334155' }}
+                      />
+                      <span className="font-semibold text-slate-900 truncate">
+                        {resolvedViewerFocus.name}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 ml-0.5 shrink-0" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPickingViewerIdentity(true)}
+                      className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <User className="w-4 h-4" />
+                      Elegir integrante
+                    </button>
+                  )
+                )}
+
+              {/* Segmented Period Filter */}
+              <div className="h-10 inline-flex items-center p-1 bg-slate-200/70 rounded-xl shrink-0">
+                {(
+                  [
+                    { id: 'upcoming', label: 'Próximas' },
+                    { id: 'past', label: 'Anteriores' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPeriodFilter(opt.id)}
+                    className={`h-full px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      periodFilter === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isAdmin && personalMode && (
           <div className="bg-white border border-slate-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
@@ -1714,428 +2092,411 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
         )}
       </div>
 
-      {/* Desktop Schedule Table matching reference visual */}
-      <div className="hidden md:block bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-3.5 px-5 w-40">Fecha</th>
-                {activeTasks.map((task) => (
-                  <th key={task.id} className="py-3.5 px-3 text-center min-w-[144px]">
-                    {task.name}
-                  </th>
-                ))}
-                <th className="py-3.5 px-5 min-w-[260px]">Asignaciones</th>
-                {isAdmin && <th className="py-3.5 px-3 w-14 text-right">Editar</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {filteredMeetings.map((meeting) => {
-                const rowHasMatch =
-                  !isPersonalActive ||
-                  activeTasks.some((task) => {
-                    const assignment = meeting.assignments.find((a) => a.taskId === task.id);
-                    const p = assignment?.personId ? peopleById.get(assignment.personId) : null;
-                    return Boolean(p && matchesPersonalFocus(p.id, p.name));
-                  }) ||
-                  meeting.additionalAssignments.some((add) =>
-                    matchesPersonalFocus(add.personId, add.personName)
-                  );
-
-                return (
-                <tr
-                  key={meeting.id}
-                  className={`transition-colors align-middle ${
-                    isPersonalActive && rowHasMatch
-                      ? 'bg-slate-50/70'
-                      : 'hover:bg-slate-50/60'
-                  }`}
-                >
-                  {/* FECHA */}
-                  <td
-                    className={`py-4 px-5 border-r border-slate-100 transition-opacity ${
-                      isPersonalActive && !rowHasMatch ? 'opacity-35' : ''
-                    }`}
-                  >
-                    <div className="text-[17px] font-bold text-slate-800 leading-tight">
-                      {formatWeekdayEs(meeting.date)}
-                    </div>
-                    <div className="text-xs font-medium text-slate-500 mt-0.5 tabular-nums uppercase">
-                      {formatDayMonthEs(meeting.date)}
-                    </div>
-                  </td>
-
-                  {/* TASK COLUMNS (VIDEO, AUDIO, PLATAFORMA, ...) */}
-                  {activeTasks.map((task) => {
-                    const assignment = meeting.assignments.find((a) => a.taskId === task.id);
-                    const person = assignment?.personId
-                      ? peopleById.get(assignment.personId)
-                      : null;
-                    const isTechMatch = person
-                      ? matchesPersonalFocus(person.id, person.name)
-                      : false;
-
+      {filteredMeetings.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-sm text-slate-500">
+          No se encontraron reuniones para el filtro seleccionado.
+        </div>
+      ) : (
+        <>
+          {/* Desktop Schedule Table matching reference visual */}
+          <div className="hidden md:block bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-3.5 px-5 w-44">Fecha</th>
+                    {displayedTasks.map((task) => (
+                      <th key={task.id} className="py-3.5 px-3 text-center min-w-[144px]">
+                        {task.name}
+                      </th>
+                    ))}
+                    <th className="py-3.5 px-5 min-w-[260px]">Asignaciones</th>
+                    {isAdmin && <th className="py-3.5 px-3 w-14 text-right">Editar</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredMeetings.map((meeting) => {
                     return (
-                      <td
-                        key={task.id}
-                        className="py-3.5 px-3 border-r border-dashed border-slate-100 text-center"
-                      >
-                        {person ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (personalMode) {
-                                togglePersonalPerson(person.id, person.name, person.color);
-                                return;
-                              }
-                              setSelectedMeeting(meeting);
-                              setSelectedTaskId(task.id);
-                            }}
-                            style={{ backgroundColor: person.color }}
-                            className={`w-full max-w-[146px] mx-auto px-3 py-2.5 rounded-lg text-white text-sm font-semibold tracking-tight transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                              isPersonalActive
-                                ? isTechMatch
-                                  ? 'ring-2 ring-slate-900 ring-offset-2 scale-[1.03] shadow-md'
-                                  : 'opacity-25 grayscale-[35%] hover:opacity-75'
-                                : personalMode
-                                ? 'shadow-xs hover:ring-2 hover:ring-slate-900/40 hover:ring-offset-1 active:scale-[0.98]'
-                                : 'shadow-xs hover:opacity-95 active:scale-[0.98]'
-                            }`}
-                            title={
-                              personalMode
-                                ? 'Toca para destacar a esta persona'
-                                : 'Ver criterio de selección'
-                            }
-                          >
-                            <span className="truncate">{person.name}</span>
-                            {assignment?.locked && (
-                              <Lock className="w-3 h-3 opacity-80 shrink-0" />
-                            )}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              isAdmin ? openEditModal(meeting) : setSelectedMeeting(meeting)
-                            }
-                            className={`w-full max-w-[146px] mx-auto px-3 py-2.5 rounded-lg border border-dashed border-amber-300 bg-amber-50/70 text-amber-800 text-xs font-semibold hover:bg-amber-100/70 transition-all cursor-pointer ${
-                              isPersonalActive ? 'opacity-25' : ''
-                            }`}
-                          >
-                            Sin asignar
-                          </button>
-                        )}
-                      </td>
-                    );
-                  })}
+                    <React.Fragment key={meeting.id}>
+                      <tr className="transition-colors align-middle hover:bg-slate-50/60">
+                        {/* FECHA */}
+                        <td className="py-4 px-5 border-r border-slate-100">
+                          <div className="text-[17px] font-bold text-slate-800 leading-tight">
+                            {formatWeekdayEs(meeting.date)}
+                          </div>
+                          <div className="text-xs font-medium text-slate-500 mt-0.5 tabular-nums uppercase">
+                            {formatDayMonthEs(meeting.date)}
+                          </div>
+                        </td>
 
-                  {/* ASIGNACIONES ADICIONALES */}
-                  <td className="py-3.5 px-5">
-                    {(meeting.additionalAssignments.length > 0 || isAdmin) && (
-                      <div className="space-y-2">
-                        {meeting.additionalAssignments.length > 0 && (
-                          <ul className="space-y-2">
-                            {meeting.additionalAssignments.map((add) => {
-                              const isAddMatch = matchesPersonalFocus(add.personId, add.personName);
-                              const addColor =
-                                add.personId && add.personId !== 'unmatched'
-                                  ? peopleById.get(add.personId)?.color
-                                  : undefined;
+                        {/* TASK COLUMNS (VIDEO, AUDIO, PLATAFORMA, ...) */}
+                        {displayedTasks.map((task) => {
+                          const assignment = meeting.assignments.find((a) => a.taskId === task.id);
+                          const person = assignment?.personId
+                            ? effectivePeopleById.get(assignment.personId)
+                            : null;
+                          const isTechMatch = person
+                            ? matchesPersonalFocus(person.id, person.name)
+                            : false;
+                          const showPersonColor = !isPersonalActive || isTechMatch;
 
-                              return (
-                                <li
-                                  key={add.id}
+                          return (
+                            <td
+                              key={task.id}
+                              className="py-3.5 px-3 border-r border-dashed border-slate-100 text-center"
+                            >
+                              {person ? (
+                                <button
+                                  type="button"
                                   onClick={() => {
+                                    if (!isAdmin) return;
                                     if (personalMode) {
-                                      togglePersonalPerson(
-                                        add.personId && add.personId !== 'unmatched'
-                                          ? add.personId
-                                          : null,
-                                        add.personName,
-                                        addColor
-                                      );
+                                      togglePersonalPerson(person.id, person.name, person.color);
+                                      return;
                                     }
+                                    setSelectedMeeting(meeting);
+                                    setSelectedTaskId(task.id);
                                   }}
-                                  className={`flex items-start gap-2 text-[13px] leading-snug transition-all ${
-                                    personalMode ? 'cursor-pointer rounded-lg' : ''
+                                  style={showPersonColor ? { backgroundColor: person.color } : undefined}
+                                  className={`w-full max-w-[146px] mx-auto px-3 py-2.5 rounded-lg text-sm font-semibold tracking-tight transition-all inline-flex items-center justify-center gap-1.5 ${
+                                    isAdmin ? 'cursor-pointer' : 'cursor-default'
                                   } ${
-                                    isPersonalActive
-                                      ? isAddMatch
-                                        ? 'bg-slate-900/5 border border-slate-900/25 px-2.5 py-1.5 -mx-2.5 shadow-2xs'
-                                        : 'opacity-25 hover:opacity-75'
-                                      : personalMode
-                                      ? 'hover:bg-slate-100 px-2 py-1 -mx-2'
-                                      : ''
+                                    showPersonColor
+                                      ? isAdmin
+                                        ? personalMode
+                                          ? 'text-white shadow-xs hover:ring-2 hover:ring-slate-900/40 hover:ring-offset-1 active:scale-[0.98]'
+                                          : 'text-white shadow-xs hover:opacity-95 active:scale-[0.98]'
+                                        : 'text-white shadow-xs'
+                                      : isAdmin
+                                      ? 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 active:scale-[0.98]'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                  title={
+                                    isAdmin
+                                      ? personalMode
+                                        ? 'Toca para destacar a esta persona'
+                                        : 'Ver detalle de asignación'
+                                      : undefined
+                                  }
+                                >
+                                  <span className="truncate">{person.name}</span>
+                                  {isAdmin && assignment?.locked && (
+                                    <Lock className="w-3 h-3 opacity-80 shrink-0" />
+                                  )}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!isAdmin) return;
+                                    openEditModal(meeting);
+                                  }}
+                                  className={`w-full max-w-[146px] mx-auto px-3 py-2.5 rounded-lg border border-dashed border-amber-300 bg-amber-50/70 text-amber-800 text-xs font-semibold transition-all ${
+                                    isAdmin
+                                      ? 'hover:bg-amber-100/70 cursor-pointer'
+                                      : 'cursor-default'
                                   }`}
                                 >
-                                  <UserCheck
-                                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                                      isPersonalActive && isAddMatch
-                                        ? 'text-slate-900'
-                                        : 'text-slate-400'
-                                    }`}
-                                  />
-                                  <div className="min-w-0">
-                                    <span
-                                      className={
-                                        isPersonalActive && isAddMatch
-                                          ? 'font-bold text-slate-950'
-                                          : 'font-semibold text-slate-800'
-                                      }
-                                    >
-                                      {add.personName}
-                                    </span>
-                                    <span className="text-slate-400 mx-1.5">:</span>
-                                    <span
-                                      className={
-                                        isPersonalActive && isAddMatch
-                                          ? 'font-medium text-slate-700'
-                                          : 'text-slate-500'
-                                      }
-                                    >
-                                      {add.assignmentType}
-                                    </span>
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
+                                  Sin asignar
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+
+                        {/* ASIGNACIONES ADICIONALES */}
+                        <td className="py-3.5 px-5">
+                          {(meeting.additionalAssignments.length > 0 || isAdmin) && (
+                            <div className="space-y-2">
+                              {meeting.additionalAssignments.length > 0 && (
+                                <ul className="space-y-2">
+                                  {meeting.additionalAssignments.map((add) => {
+                                    const isAddMatch = matchesPersonalFocus(add.personId, add.personName);
+                                    const addColor =
+                                      add.personId && add.personId !== 'unmatched'
+                                        ? effectivePeopleById.get(add.personId)?.color
+                                        : undefined;
+                                    const matchColor = addColor || activeFocus?.color || '#334155';
+
+                                    return (
+                                      <li
+                                        key={add.id}
+                                        onClick={() => {
+                                          if (isAdmin && personalMode) {
+                                            togglePersonalPerson(
+                                              add.personId && add.personId !== 'unmatched'
+                                                ? add.personId
+                                                : null,
+                                              add.personName,
+                                              addColor
+                                            );
+                                          }
+                                        }}
+                                        className={`flex items-start gap-2 text-[13px] leading-snug transition-all ${
+                                          isAdmin && personalMode
+                                            ? 'cursor-pointer rounded-lg hover:bg-slate-100 px-2 py-1 -mx-2'
+                                            : ''
+                                        }`}
+                                      >
+                                        <UserCheck
+                                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                                            isPersonalActive && isAddMatch
+                                              ? 'text-slate-700'
+                                              : 'text-slate-400'
+                                          }`}
+                                        />
+                                        <div className="min-w-0">
+                                          {isPersonalActive && isAddMatch ? (
+                                            <span
+                                              style={{ backgroundColor: matchColor }}
+                                              className="inline-block px-2 py-0.5 rounded-md text-white font-semibold"
+                                            >
+                                              {add.personName}
+                                            </span>
+                                          ) : (
+                                            <span
+                                              className={
+                                                isPersonalActive
+                                                  ? 'font-medium text-slate-700'
+                                                  : 'font-semibold text-slate-800'
+                                              }
+                                            >
+                                              {add.personName}
+                                            </span>
+                                          )}
+                                          <span className="text-slate-400 mx-1.5">:</span>
+                                          <span
+                                            className={
+                                              isPersonalActive && isAddMatch
+                                                ? 'font-medium text-slate-800'
+                                                : 'text-slate-500'
+                                            }
+                                          >
+                                            {add.assignmentType}
+                                          </span>
+                                        </div>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              )}
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => openExtraModal(meeting.date)}
+                                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer transition-opacity"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  Agregar extra
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+
+                        {isAdmin && (
+                          <td className="py-3.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(meeting)}
+                              aria-label={`Editar reunión ${meeting.date}`}
+                              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-all cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          </td>
                         )}
+                      </tr>
+                    </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Mobile-First Cards (< md) */}
+          <div className="md:hidden space-y-3.5">
+            {filteredMeetings.map((meeting) => {
+              return (
+              <React.Fragment key={meeting.id}>
+                <article className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5 shadow-xs transition-all">
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div>
+                      <div className="text-base font-bold text-slate-900">
+                        {formatWeekdayEs(meeting.date)}{' '}
+                        <span className="text-slate-500 font-medium text-sm tabular-nums uppercase ml-1">
+                          · {formatDayMonthEs(meeting.date)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(meeting)}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 cursor-pointer"
+                        aria-label="Editar reunión"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Technical Tasks Grid */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {displayedTasks.map((task) => {
+                      const assignment = meeting.assignments.find((a) => a.taskId === task.id);
+                      const person = assignment?.personId
+                        ? effectivePeopleById.get(assignment.personId)
+                        : null;
+                      const isTechMatch = person
+                        ? matchesPersonalFocus(person.id, person.name)
+                        : false;
+                      const showPersonColor = !isPersonalActive || isTechMatch;
+
+                      return (
+                        <div key={task.id} className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 text-center truncate">
+                            {task.name}
+                          </div>
+                          {person ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!isAdmin) return;
+                                if (personalMode) {
+                                  togglePersonalPerson(person.id, person.name, person.color);
+                                  return;
+                                }
+                                setSelectedMeeting(meeting);
+                                setSelectedTaskId(task.id);
+                              }}
+                              style={showPersonColor ? { backgroundColor: person.color } : undefined}
+                              className={`w-full min-h-[44px] px-2 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 text-center transition-all ${
+                                isAdmin ? 'cursor-pointer' : 'cursor-default'
+                              } ${
+                                showPersonColor
+                                  ? 'text-white shadow-xs'
+                                  : isAdmin
+                                  ? 'bg-slate-100 text-slate-700 hover:bg-slate-200/80'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              <span className="truncate">{person.name}</span>
+                              {isAdmin && assignment?.locked && (
+                                <Lock className="w-3 h-3 opacity-80 shrink-0" />
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => (isAdmin ? openEditModal(meeting) : undefined)}
+                              className={`w-full min-h-[44px] px-2 py-2 rounded-xl border border-dashed border-amber-300 bg-amber-50 text-amber-800 text-[11px] font-semibold ${
+                                isAdmin ? 'cursor-pointer' : 'cursor-default'
+                              }`}
+                            >
+                              Sin asignar
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Additional Assignments */}
+                  {(meeting.additionalAssignments.length > 0 || isAdmin) && (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Asignaciones adicionales
+                        </span>
                         {isAdmin && (
                           <button
                             type="button"
                             onClick={() => openExtraModal(meeting.date)}
-                            className={`text-[11px] font-semibold text-slate-500 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer transition-opacity ${
-                              isPersonalActive && !rowHasMatch ? 'opacity-35 hover:opacity-100' : ''
-                            }`}
+                            className="text-xs font-semibold text-slate-700 hover:text-slate-900 inline-flex items-center gap-1 py-1 px-2 rounded-lg hover:bg-slate-100"
                           >
-                            <Plus className="w-3 h-3" />
-                            Agregar extra
+                            <Plus className="w-3.5 h-3.5" />
+                            Agregar
                           </button>
                         )}
                       </div>
-                    )}
-                  </td>
+                      {meeting.additionalAssignments.map((add) => {
+                        const isAddMatch = matchesPersonalFocus(add.personId, add.personName);
+                        const addColor =
+                          add.personId && add.personId !== 'unmatched'
+                            ? effectivePeopleById.get(add.personId)?.color
+                            : undefined;
+                        const matchColor = addColor || activeFocus?.color || '#334155';
 
-                  {isAdmin && (
-                    <td className="py-3.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(meeting)}
-                        aria-label={`Editar reunión ${meeting.date}`}
-                        className={`p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-all cursor-pointer ${
-                          isPersonalActive && !rowHasMatch ? 'opacity-35 hover:opacity-100' : ''
-                        }`}
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                    </td>
-                  )}
-                </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Mobile-First Cards (< md) */}
-      <div className="md:hidden space-y-3.5">
-        {filteredMeetings.map((meeting) => {
-          const cardHasMatch =
-            !isPersonalActive ||
-            activeTasks.some((task) => {
-              const assignment = meeting.assignments.find((a) => a.taskId === task.id);
-              const p = assignment?.personId ? peopleById.get(assignment.personId) : null;
-              return Boolean(p && matchesPersonalFocus(p.id, p.name));
-            }) ||
-            meeting.additionalAssignments.some((add) =>
-              matchesPersonalFocus(add.personId, add.personName)
-            );
-
-          return (
-          <article
-            key={meeting.id}
-            className={`bg-white border rounded-2xl p-4 space-y-3.5 shadow-xs transition-all ${
-              isPersonalActive && cardHasMatch
-                ? 'border-slate-400 ring-2 ring-slate-900/15'
-                : 'border-slate-200'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-              <div className={isPersonalActive && !cardHasMatch ? 'opacity-40' : ''}>
-                <div className="text-base font-bold text-slate-900">
-                  {formatWeekdayEs(meeting.date)}{' '}
-                  <span className="text-slate-500 font-medium text-sm tabular-nums uppercase ml-1">
-                    · {formatDayMonthEs(meeting.date)}
-                  </span>
-                </div>
-              </div>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => openEditModal(meeting)}
-                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 cursor-pointer ${
-                    isPersonalActive && !cardHasMatch ? 'opacity-40' : ''
-                  }`}
-                  aria-label="Editar reunión"
-                >
-                  <Pencil className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {/* Technical Tasks Grid */}
-            <div className="grid grid-cols-3 gap-2">
-              {activeTasks.map((task) => {
-                const assignment = meeting.assignments.find((a) => a.taskId === task.id);
-                const person = assignment?.personId ? peopleById.get(assignment.personId) : null;
-                const isTechMatch = person
-                  ? matchesPersonalFocus(person.id, person.name)
-                  : false;
-
-                return (
-                  <div key={task.id} className="space-y-1">
-                    <div
-                      className={`text-[10px] font-semibold uppercase tracking-wider text-slate-500 text-center truncate transition-opacity ${
-                        isPersonalActive && !isTechMatch ? 'opacity-35' : ''
-                      }`}
-                    >
-                      {task.name}
+                        return (
+                          <div
+                            key={add.id}
+                            onClick={() => {
+                              if (isAdmin && personalMode) {
+                                togglePersonalPerson(
+                                  add.personId && add.personId !== 'unmatched'
+                                    ? add.personId
+                                    : null,
+                                  add.personName,
+                                  addColor
+                                );
+                              }
+                            }}
+                            className={`flex items-start gap-2 text-xs transition-all ${
+                              isAdmin && personalMode
+                                ? 'cursor-pointer rounded-lg hover:bg-slate-100 px-2 py-1 -mx-1'
+                                : ''
+                            }`}
+                          >
+                            <UserCheck
+                              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                isPersonalActive && isAddMatch ? 'text-slate-700' : 'text-slate-400'
+                              }`}
+                            />
+                            <div>
+                              {isPersonalActive && isAddMatch ? (
+                                <span
+                                  style={{ backgroundColor: matchColor }}
+                                  className="inline-block px-2 py-0.5 rounded-md text-white font-semibold"
+                                >
+                                  {add.personName}
+                                </span>
+                              ) : (
+                                <span
+                                  className={
+                                    isPersonalActive
+                                      ? 'font-medium text-slate-700'
+                                      : 'font-semibold text-slate-800'
+                                  }
+                                >
+                                  {add.personName}
+                                </span>
+                              )}
+                              <span className="text-slate-400 mx-1">:</span>
+                              <span
+                                className={
+                                  isPersonalActive && isAddMatch
+                                    ? 'font-medium text-slate-800'
+                                    : 'text-slate-600'
+                                }
+                              >
+                                {add.assignmentType}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                    {person ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (personalMode) {
-                            togglePersonalPerson(person.id, person.name, person.color);
-                            return;
-                          }
-                          setSelectedMeeting(meeting);
-                          setSelectedTaskId(task.id);
-                        }}
-                        style={{ backgroundColor: person.color }}
-                        className={`w-full min-h-[44px] px-2 py-2 rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-1 text-center cursor-pointer transition-all ${
-                          isPersonalActive
-                            ? isTechMatch
-                              ? 'ring-2 ring-slate-900 ring-offset-2 shadow-md'
-                              : 'opacity-25 grayscale-[35%] hover:opacity-75'
-                            : ''
-                        }`}
-                      >
-                        <span className="truncate">{person.name}</span>
-                        {assignment?.locked && <Lock className="w-3 h-3 opacity-80 shrink-0" />}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => (isAdmin ? openEditModal(meeting) : undefined)}
-                        className={`w-full min-h-[44px] px-2 py-2 rounded-xl border border-dashed border-amber-300 bg-amber-50 text-amber-800 text-[11px] font-semibold transition-opacity ${
-                          isPersonalActive ? 'opacity-25' : ''
-                        }`}
-                      >
-                        Sin asignar
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Additional Assignments */}
-            {(meeting.additionalAssignments.length > 0 || isAdmin) && (
-              <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span
-                    className={`text-[11px] font-semibold uppercase tracking-wider text-slate-400 ${
-                      isPersonalActive && !cardHasMatch ? 'opacity-40' : ''
-                    }`}
-                  >
-                    Asignaciones adicionales
-                  </span>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => openExtraModal(meeting.date)}
-                      className={`text-xs font-semibold text-slate-700 hover:text-slate-900 inline-flex items-center gap-1 py-1 px-2 rounded-lg hover:bg-slate-100 ${
-                        isPersonalActive && !cardHasMatch ? 'opacity-40' : ''
-                      }`}
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Agregar
-                    </button>
                   )}
-                </div>
-                {meeting.additionalAssignments.map((add) => {
-                  const isAddMatch = matchesPersonalFocus(add.personId, add.personName);
-                  const addColor =
-                    add.personId && add.personId !== 'unmatched'
-                      ? peopleById.get(add.personId)?.color
-                      : undefined;
-
-                  return (
-                    <div
-                      key={add.id}
-                      onClick={() => {
-                        if (personalMode) {
-                          togglePersonalPerson(
-                            add.personId && add.personId !== 'unmatched'
-                              ? add.personId
-                              : null,
-                            add.personName,
-                            addColor
-                          );
-                        }
-                      }}
-                      className={`flex items-start gap-2 text-xs transition-all ${
-                        personalMode ? 'cursor-pointer rounded-lg' : ''
-                      } ${
-                        isPersonalActive
-                          ? isAddMatch
-                            ? 'bg-slate-900/5 border border-slate-900/25 px-2.5 py-1.5 -mx-1'
-                            : 'opacity-25 hover:opacity-75'
-                          : personalMode
-                          ? 'hover:bg-slate-100 px-2 py-1 -mx-1'
-                          : ''
-                      }`}
-                    >
-                      <UserCheck
-                        className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                          isPersonalActive && isAddMatch ? 'text-slate-900' : 'text-slate-400'
-                        }`}
-                      />
-                      <div>
-                        <span
-                          className={
-                            isPersonalActive && isAddMatch
-                              ? 'font-bold text-slate-950'
-                              : 'font-semibold text-slate-800'
-                          }
-                        >
-                          {add.personName}
-                        </span>
-                        <span className="text-slate-400 mx-1">:</span>
-                        <span
-                          className={
-                            isPersonalActive && isAddMatch
-                              ? 'font-medium text-slate-700'
-                              : 'text-slate-600'
-                          }
-                        >
-                          {add.assignmentType}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </article>
-          );
-        })}
-      </div>
+                </article>
+              </React.Fragment>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {/* Dedicated Manual Extra Assignment Modal */}
       {extraModalOpen && isAdmin && (
@@ -2296,7 +2657,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       )}
 
       {/* Reason / Detail Inspection Modal */}
-      {selectedMeeting && (
+      {selectedMeeting && isAdmin && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => {
@@ -2333,9 +2694,9 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
               const assignment = selectedMeeting.assignments.find(
                 (a) => a.taskId === selectedTaskId
               );
-              const task = activeTasks.find((t) => t.id === selectedTaskId);
+              const task = displayedTasks.find((t) => t.id === selectedTaskId);
               const person = assignment?.personId
-                ? peopleById.get(assignment.personId)
+                ? effectivePeopleById.get(assignment.personId)
                 : null;
               if (!assignment || !task) return null;
 
@@ -2681,6 +3042,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       )}
 
       {renderHistoryAndClearModals()}
+      {renderViewerIdentityModal()}
     </div>
   );
 };

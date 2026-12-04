@@ -271,6 +271,9 @@ function MainApp() {
               organizationName={orgName}
               extraAssignmentTypes={settings?.extraAssignmentTypes}
               isAdmin={isAdmin}
+              authReady={authReady}
+              authLoading={authLoading}
+              onAdminSignIn={handleSignIn}
               actorEmail={actorEmail}
               onNavigateTab={(tab) => setActiveTab(tab)}
             />

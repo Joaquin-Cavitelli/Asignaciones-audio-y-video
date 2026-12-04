@@ -78,7 +78,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {(isAdmin
+            ? NAV_ITEMS
+            : NAV_ITEMS.filter(
+                (i) => i.id === 'schedule' || i.id === 'microfonistas'
+              )
+          ).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             const disabledForViewer = item.adminOnly && !isAdmin;
@@ -97,7 +102,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <span className="flex items-center gap-3">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{item.id === 'schedule' && !isAdmin ? 'Agenda' : item.label}</span>
                 </span>
                 {item.adminOnly && !isAdmin && (
                   <span className="text-[11px] font-normal text-slate-400">Admin</span>
@@ -141,37 +146,39 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </aside>
 
-      {/* Mobile Compact Top Header (h-12 = 48px) */}
-      <header className="lg:hidden sticky top-0 z-30 h-12 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm font-bold text-slate-900 truncate">
-            {currentNav?.label || orgName}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {user ? (
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Menú de cuenta y opciones"
-              className="min-h-[40px] px-2.5 flex items-center gap-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              <Sliders className="w-4 h-4" />
-              <span>{isAdmin ? 'Admin' : 'Cuenta'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={authLoading}
-              onClick={onSignIn}
-              className="min-h-[40px] px-3 flex items-center gap-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Admin
-            </button>
-          )}
-        </div>
-      </header>
+      {/* Mobile Compact Top Header (admin only) */}
+      {isAdmin && (
+        <header className="lg:hidden sticky top-0 z-30 h-12 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-bold text-slate-900 truncate">
+              {currentNav?.label || orgName}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Menú de cuenta y opciones"
+                className="min-h-[40px] px-2.5 flex items-center gap-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <Sliders className="w-4 h-4" />
+                <span>Admin</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={onSignIn}
+                className="min-h-[40px] px-3 flex items-center gap-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Admin
+              </button>
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0 pb-18 lg:pb-8">
@@ -209,39 +216,63 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (h-14 = 56px, combined sticky <= 104px) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center">
-        {(['schedule', 'generator', 'pdf', 'people'] as NavTab[]).map((tabId) => {
-          const item = NAV_ITEMS.find((i) => i.id === tabId)!;
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-                isActive ? 'text-slate-900 font-semibold' : 'text-slate-500'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] leading-none">{item.shortLabel}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-            activeTab === 'microfonistas' || activeTab === 'stats' || activeTab === 'settings'
-              ? 'text-slate-900 font-semibold'
-              : 'text-slate-500'
-          }`}
-        >
-          <Menu className="w-5 h-5" />
-          <span className="text-[10px] leading-none">Más</span>
-        </button>
-      </nav>
+      {/* Mobile Bottom Navigation Bar (h-14 = 56px) */}
+      {isAdmin ? (
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center">
+          {(['schedule', 'generator', 'pdf', 'people'] as NavTab[]).map((tabId) => {
+            const item = NAV_ITEMS.find((i) => i.id === tabId)!;
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab(item.id)}
+                className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                  isActive ? 'text-slate-900 font-semibold' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] leading-none">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              activeTab === 'microfonistas' || activeTab === 'stats' || activeTab === 'settings'
+                ? 'text-slate-900 font-semibold'
+                : 'text-slate-500'
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span className="text-[10px] leading-none">Más</span>
+          </button>
+        </nav>
+      ) : (
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-2 items-center">
+          {(['schedule', 'microfonistas'] as NavTab[]).map((tabId) => {
+            const item = NAV_ITEMS.find((i) => i.id === tabId)!;
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const label = tabId === 'schedule' ? 'Agenda' : 'Microfonistas';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab(item.id)}
+                className={`h-full flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                  isActive ? 'text-slate-900 font-semibold' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Mobile Action Sheet for Stats, Settings & Account */}
       {mobileMenuOpen && (

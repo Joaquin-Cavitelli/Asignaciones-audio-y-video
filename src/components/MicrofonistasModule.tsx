@@ -7,7 +7,6 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -55,7 +54,6 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
   const [customPersonName, setCustomPersonName] = useState('');
   const [customNotes, setCustomNotes] = useState('');
 
-  const [searchQuery, setSearchQuery] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<MicrofonistaPerson | null>(null);
   const [saving, setSaving] = useState(false);
   const [exportingImage, setExportingImage] = useState(false);
@@ -72,22 +70,8 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
     return Array.from(set);
   }, [microfonistas]);
 
-  // Always show base groups ('Prioridad', 'Ministeriales') when no search is active
+  // Always show base groups ('Prioridad', 'Ministeriales')
   const displayGroups = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      return groupedAll
-        .map((g) => ({
-          ...g,
-          items: g.items.filter(
-            (item) =>
-              item.name.toLowerCase().includes(q) ||
-              (item.notes || '').toLowerCase().includes(q)
-          ),
-        }))
-        .filter((g) => g.items.length > 0);
-    }
-
     if (microfonistas.length === 0) return [];
 
     const existingMap = new Map(groupedAll.map((g) => [g.group, g.items]));
@@ -95,13 +79,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
       group,
       items: existingMap.get(group) || [],
     }));
-  }, [groupedAll, knownGroups, microfonistas.length, searchQuery]);
-
-  const summaryCounts = useMemo(() => {
-    const parts = groupedAll.map((g) => `${g.items.length} ${g.group}`);
-    parts.push(`${microfonistas.length} en total`);
-    return parts.join(' · ');
-  }, [groupedAll, microfonistas.length]);
+  }, [groupedAll, knownGroups, microfonistas.length]);
 
   const buildPersonId = (name: string) =>
     `mic-${name
@@ -287,7 +265,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
 
   // Touch drag fallback on the grip handle for mobile/tablet screens
   const handleTouchStart = (person: MicrofonistaPerson) => {
-    if (!isAdmin || isSearching || editingId !== null || saving) return;
+    if (!isAdmin || editingId !== null || saving) return;
     setDraggingId(person.id);
     setDraggingGroup(person.group);
     setDragOverId(person.id);
@@ -349,8 +327,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
     }
   };
 
-  const isSearching = searchQuery.trim().length > 0;
-  const canDragRows = isAdmin && !isSearching && editingId === null && !saving;
+  const canDragRows = isAdmin && editingId === null && !saving;
 
   return (
     <div className="space-y-6">
@@ -358,29 +335,12 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Microfonistas disponibles
+            Microfonistas
           </h1>
-          <p className="text-sm text-slate-500 mt-1 tabular-nums">
-            {microfonistas.length > 0
-              ? `${summaryCounts} · Lista de referencia para micrófonos`
-              : 'Listado de hermanos disponibles para el servicio de micrófonos'}
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          {microfonistas.length > 0 && (
-            <button
-              type="button"
-              disabled={exportingImage}
-              onClick={handleDownloadImage}
-              className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer whitespace-nowrap disabled:opacity-60"
-            >
-              <Download className="w-4 h-4" />
-              {exportingImage ? 'Generando...' : 'Descargar imagen'}
-            </button>
-          )}
-
-          {isAdmin && microfonistas.length > 0 && (
+        {isAdmin && microfonistas.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
             <button
               type="button"
               onClick={() => {
@@ -392,8 +352,8 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
               <Plus className="w-4 h-4" />
               Nuevo grupo
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {exportSuccess && (
@@ -406,30 +366,6 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
       {errorMsg && !customModalOpen && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
           {errorMsg}
-        </div>
-      )}
-
-      {/* Search bar when list is populated */}
-      {microfonistas.length > 0 && (
-        <div className="relative max-w-sm">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar en la lista..."
-            className="w-full h-10 pl-9 pr-8 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Limpiar búsqueda"
-              className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
       )}
 
@@ -467,41 +403,28 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
             </div>
           )}
         </div>
-      ) : displayGroups.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-2.5">
-          <p className="text-sm text-slate-600">
-            No se encontraron microfonistas que coincidan con «{searchQuery}».
-          </p>
-          <button
-            type="button"
-            onClick={() => setSearchQuery('')}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            Mostrar lista completa
-          </button>
-        </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
           {displayGroups.map((g) => (
             <section
               key={g.group}
-              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4"
+              className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
             >
               {/* Card Header */}
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">{g.group}</h2>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {g.items.length} {g.items.length === 1 ? 'disponible' : 'disponibles'}
-                    {canDragRows && g.items.length > 1 ? ' · Arrastrá para reordenar' : ''}
-                  </p>
-                </div>
+              <div className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-3">
+                <h2 className="text-sm font-bold tracking-tight text-slate-900">
+                  {g.group}
+                </h2>
+                <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
+                  {g.items.length} {g.items.length === 1 ? 'disponible' : 'disponibles'}
+                  {canDragRows && g.items.length > 1 ? ' · Arrastrá para ordenar' : ''}
+                </span>
               </div>
 
-              {/* Clean bordered list with drag-and-drop */}
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {/* Flush hairline-divided list */}
+              <div className="divide-y divide-slate-100">
                 {g.items.length === 0 ? (
-                  <div className="px-4 py-4 text-xs text-slate-500">
+                  <div className="px-5 py-5 text-xs text-slate-500">
                     No hay integrantes en {g.group}. Agregá uno abajo.
                   </div>
                 ) : (
@@ -551,14 +474,16 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                           clearDragState();
                         }}
                         onDragEnd={clearDragState}
-                        className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                        className={`px-5 py-3 flex items-center justify-between gap-3 transition-colors ${
                           isDragging
                             ? 'opacity-50 bg-slate-50'
                             : isDropTarget
                             ? dropPosition === 'top'
                               ? 'bg-slate-50 shadow-[inset_0_2px_0_0_#0f172a]'
                               : 'bg-slate-50 shadow-[inset_0_-2px_0_0_#0f172a]'
-                            : 'bg-white'
+                            : isEditing
+                            ? 'bg-slate-50/80'
+                            : 'bg-white hover:bg-slate-50/60'
                         }`}
                       >
                         {isEditing ? (
@@ -577,7 +502,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                 }
                               }}
                               placeholder="Nombre..."
-                              className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-300 text-sm"
+                              className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm"
                               autoFocus
                             />
                             <select
@@ -605,7 +530,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                 }
                               }}
                               placeholder="Nota opcional"
-                              className="w-36 h-9 px-2.5 rounded-lg border border-slate-300 text-xs"
+                              className="w-36 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
                             />
                             <button
                               type="button"
@@ -619,7 +544,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                             <button
                               type="button"
                               onClick={() => setEditingId(null)}
-                              className="h-9 px-2.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 cursor-pointer"
+                              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
                               aria-label="Cancelar edición"
                             >
                               <X className="w-4 h-4" />
@@ -627,7 +552,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                           </div>
                         ) : (
                           <>
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex items-center gap-3 min-w-0">
                               {canDragRows && (
                                 <span
                                   onTouchStart={() => handleTouchStart(person)}
@@ -640,17 +565,19 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                   <GripVertical className="w-4 h-4" />
                                 </span>
                               )}
-                              <span className="text-xs font-medium text-slate-400 tabular-nums w-5 shrink-0">
+                              <span className="text-xs font-semibold text-slate-400 tabular-nums w-5 text-right shrink-0">
                                 {idx + 1}.
                               </span>
-                              <span className="text-sm font-medium text-slate-800 truncate">
-                                {person.name}
-                              </span>
-                              {person.notes && (
-                                <span className="text-xs text-slate-500 truncate">
-                                  · {person.notes}
+                              <div className="flex items-baseline gap-1.5 min-w-0">
+                                <span className="text-sm font-semibold text-slate-900 truncate">
+                                  {person.name}
                                 </span>
-                              )}
+                                {person.notes && (
+                                  <span className="text-xs text-slate-500 truncate">
+                                    · {person.notes}
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             {isAdmin && (
@@ -658,7 +585,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => startEditing(person)}
-                                  className="p-2 text-slate-400 hover:text-slate-900 cursor-pointer"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
                                   title="Editar nombre"
                                   aria-label={`Editar a ${person.name}`}
                                 >
@@ -668,7 +595,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                                   type="button"
                                   disabled={saving}
                                   onClick={() => setDeleteTarget(person)}
-                                  className="p-2 text-slate-400 hover:text-rose-600 cursor-pointer disabled:opacity-40"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-40"
                                   title="Eliminar"
                                   aria-label={`Eliminar a ${person.name}`}
                                 >
@@ -685,8 +612,11 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
               </div>
 
               {/* Inline Add Form per Group */}
-              {isAdmin && !isSearching && (
-                <form onSubmit={(e) => handleQuickAdd(e, g.group)} className="flex gap-2">
+              {isAdmin && (
+                <form
+                  onSubmit={(e) => handleQuickAdd(e, g.group)}
+                  className="px-5 py-3.5 bg-slate-50/50 border-t border-slate-100 flex gap-2"
+                >
                   <input
                     type="text"
                     maxLength={60}
@@ -698,7 +628,7 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
                       }))
                     }
                     placeholder={`Agregar a ${g.group}...`}
-                    className="flex-1 h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                    className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm"
                   />
                   <button
                     type="submit"
@@ -712,6 +642,20 @@ export const MicrofonistasModule: React.FC<MicrofonistasModuleProps> = ({
               )}
             </section>
           ))}
+        </div>
+      )}
+
+      {microfonistas.length > 0 && (
+        <div className="flex flex-col items-center sm:items-start gap-2 pt-1">
+          <button
+            type="button"
+            disabled={exportingImage}
+            onClick={handleDownloadImage}
+            className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-50 shadow-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            <Download className="w-4 h-4" />
+            {exportingImage ? 'Generando imagen...' : 'Descargar imagen'}
+          </button>
         </div>
       )}
 
