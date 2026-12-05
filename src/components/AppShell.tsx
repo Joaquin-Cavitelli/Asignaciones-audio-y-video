@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { OfflineIndicator } from './OfflineIndicator';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type NavTab =
   | 'schedule'
@@ -71,9 +73,14 @@ export const AppShell: React.FC<AppShellProps> = ({
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
-        <div className="h-16 px-5 flex items-center border-b border-slate-200">
+        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200">
+          <img
+            src="/pwa-192x192.png"
+            alt="Asignaciones AV"
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
           <span className="text-base font-bold tracking-tight text-slate-900 truncate">
-            {orgName || 'Gestor de Reuniones'}
+            {orgName || 'Asignaciones AV'}
           </span>
         </div>
 
@@ -155,6 +162,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
             {user ? (
               <button
                 type="button"
@@ -193,6 +201,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton compact />
             {!isAdmin && (
               <button
                 type="button"
@@ -212,6 +221,11 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+          {!isAdmin && (
+            <div className="lg:hidden">
+              <PWAInstallButton bannerMode />
+            </div>
+          )}
           {children}
         </main>
       </div>
@@ -313,7 +327,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               {!isAdmin && <span className="text-xs text-slate-400">Admin</span>}
             </button>
 
-            <div className="pt-2 border-t border-slate-100">
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              <PWAInstallButton fullWidth />
               {user ? (
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -352,6 +367,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 };
