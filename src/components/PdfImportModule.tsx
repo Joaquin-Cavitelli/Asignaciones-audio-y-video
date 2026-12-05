@@ -3,20 +3,20 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
-  ExternalLink,
+  EyeOff,
   FileText,
-  FileUp,
+  ListFilter,
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { parsePdfFilesLocally } from '../lib/localPdfParser';
+import { normalizePersonText } from '../lib/localPdfRules';
 import {
   formatFullDateEs,
   getTodayIso,
@@ -48,19 +48,6 @@ interface PdfImportModuleProps {
   onNavigateGenerator?: () => void;
 }
 
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error(`No se pudo leer el archivo ${file.name}`));
-    reader.readAsDataURL(file);
-  });
-}
-
 export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   people,
   meetings,
@@ -76,7 +63,6 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showAuthRecovery, setShowAuthRecovery] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [filteredOutCount, setFilteredOutCount] = useState(0);
@@ -177,6 +163,25 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
     return count;
   }, [parsedMeetings]);
 
+  const isPrayerAssignment = (assignmentType: string): boolean => {
+    const norm = normalizePersonText(assignmentType);
+    return norm.includes('oracion');
+  };
+
+  const prayerStats = useMemo(() => {
+    let total = 0;
+    let active = 0;
+    for (const m of parsedMeetings) {
+      for (const a of m.additionalAssignments) {
+        if (isPrayerAssignment(a.assignmentType)) {
+          total += 1;
+          if (!a.omitted) active += 1;
+        }
+      }
+    }
+    return { total, active };
+  }, [parsedMeetings]);
+
   if (!isAdmin) {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center max-w-xl mx-auto">
@@ -203,238 +208,45 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
     setSuccessMsg(null);
   };
 
-  const handleAnalyzePdfs = async () => {
+  const handleAnalyzePdfsLocally = async () => {
     if (selectedFiles.length === 0 || analyzing) return;
     if (people.length === 0) {
       setErrorMsg('Primero registra los integrantes en la sección "Equipo" para filtrar el PDF.');
       return;
     }
 
-    const totalRawBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
-    if (totalRawBytes > 22 * 1024 * 1024) {
-      setErrorMsg(
-        'El tamaño total de los PDF supera 22 MB. Reduce el lote o comprímelo antes de analizar.'
-      );
-      return;
-    }
-
     setAnalyzing(true);
     setErrorMsg(null);
-    setShowAuthRecovery(false);
     setSuccessMsg(null);
     setWarnings([]);
     setFilteredOutCount(0);
 
-    const extractHtmlDiagnostic = (html: string, finalUrl: string) => {
-      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      const title = titleMatch ? titleMatch[1].trim() : '';
-      const lower = html.toLowerCase();
-      const lowerTitle = title.toLowerCase();
-      const lowerUrl = finalUrl.toLowerCase();
-
-      const isWarmup =
-        lowerTitle.includes('starting server') ||
-        lowerUrl.includes('warmup') ||
-        lower.includes('warmup_start_time');
-      const isCookieCheck =
-        lowerTitle.includes('cookie check') ||
-        lowerUrl.includes('__cookie_check') ||
-        lowerUrl.includes('applet-auth-bridge') ||
-        lower.includes('requeststorageaccess');
-      const isAppIndex = lower.includes('<div id="root">');
-
-      return { title, isWarmup, isCookieCheck, isAppIndex };
-    };
-
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
-      }
-
-      const filesPayload = await Promise.all(
-        selectedFiles.map(async (f) => ({
-          name: f.name,
-          mimeType: 'application/pdf',
-          base64: await readFileAsBase64(f),
-        }))
-      );
-
-      const requestBody = JSON.stringify({
-        files: filesPayload,
-        members: people.map((p) => ({
-          id: p.id,
-          name: p.name,
-          aliases: p.aliases,
-        })),
+      const result = await parsePdfFilesLocally({
+        files: selectedFiles,
+        members: people,
         referenceYear: new Date().getFullYear(),
         habitualDays,
+        extraAssignmentTypes: extraTypeOptions,
       });
 
-      // Pre-flight health check with automatic warmup retry
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const healthRes = await fetch('/api/health', {
-          method: 'GET',
-          credentials: 'include',
-          cache: 'no-store',
-        });
-        const healthText = await healthRes.text();
-        const trimmedHealth = healthText.trim().toLowerCase();
-        const isHtmlHealth =
-          trimmedHealth.startsWith('<!doctype') || trimmedHealth.startsWith('<html');
-        if (!isHtmlHealth) break;
+      setParsedMeetings(result.meetings);
+      setWarnings(result.warnings);
+      setFilteredOutCount(result.filteredOutCount);
 
-        const diag = extractHtmlDiagnostic(healthText, healthRes.url);
-        if (diag.isWarmup && attempt < 2) {
-          await new Promise((r) => setTimeout(r, 2000));
-          continue;
-        }
-        if (diag.isCookieCheck) {
-          setShowAuthRecovery(true);
-          throw new Error(
-            'El navegador bloqueó la cookie de sesión en esta vista integrada (Cookie check). Abre la aplicación en una pestaña nueva o recarga la página para habilitar el análisis de PDF.'
-          );
-        }
-        if (diag.isAppIndex) {
-          throw new Error(
-            'Esta URL está sirviendo solo archivos estáticos sin el servidor API (/api/parse-pdf). Usa la URL activa de la aplicación o la pestaña "Agregar manualmente".'
-          );
-        }
-        break;
-      }
-
-      let res: Response | null = null;
-      let rawText = '';
-      for (let attempt = 0; attempt < 3; attempt++) {
-        res = await fetch('/api/parse-pdf', {
-          method: 'POST',
-          credentials: 'include',
-          cache: 'no-store',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: requestBody,
-        });
-        rawText = await res.text();
-        const trimmed = rawText.trim().toLowerCase();
-        const isHtml = trimmed.startsWith('<!doctype') || trimmed.startsWith('<html');
-        if (isHtml) {
-          const diag = extractHtmlDiagnostic(rawText, res.url);
-          if (diag.isWarmup && attempt < 2) {
-            await new Promise((r) => setTimeout(r, 2000));
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (!res) {
-        throw new Error('No se recibió respuesta del servidor.');
-      }
-
-      let data: {
-        error?: string;
-        meetings?: unknown[];
-        warnings?: string[];
-        filteredOutCount?: number;
-      } = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        const isHtml =
-          rawText.trim().toLowerCase().startsWith('<!doctype') ||
-          rawText.trim().toLowerCase().startsWith('<html');
-        if (isHtml) {
-          const diag = extractHtmlDiagnostic(rawText, res.url);
-          if (diag.isCookieCheck) {
-            setShowAuthRecovery(true);
-            throw new Error(
-              'El navegador bloqueó o caducó la cookie de acceso de la vista previa (Cookie check). Abre la aplicación en una pestaña nueva o recarga la página.'
-            );
-          }
-          if (diag.isWarmup) {
-            throw new Error(
-              'El servidor se estaba iniciando (Warmup). Espera unos segundos y vuelve a presionar "Analizar con IA".'
-            );
-          }
-          if (diag.isAppIndex) {
-            throw new Error(
-              'La ruta /api/parse-pdf devolvió la página principal en lugar del servidor API (esta instancia no está ejecutando el backend).'
-            );
-          }
-          throw new Error(
-            `El servidor devolvió HTML en lugar de JSON (HTTP ${res.status}${
-              diag.title ? ` · ${diag.title}` : ''
-            }). Recarga la página o abre la app en una pestaña nueva.`
-          );
-        }
-        throw new Error(`Respuesta inválida del servidor (HTTP ${res.status}).`);
-      }
-
-      if (!res.ok) {
-        throw new Error(data.error || `Error al analizar los PDF (HTTP ${res.status}).`);
-      }
-
-      const rawMeetings = Array.isArray(data.meetings) ? data.meetings : [];
-      const normalized: ParsedPdfMeeting[] = rawMeetings.map(
-        (mObj: unknown, mIdx: number) => {
-          const m = mObj as Record<string, unknown>;
-          const kind: 'midweek' | 'weekend' =
-            m.meetingKind === 'weekend' ? 'weekend' : 'midweek';
-          const rawIso = typeof m.date === 'string' ? m.date : '';
-          const snappedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawIso)
-            ? snapDateToMeetingDay(rawIso, kind, habitualDays)
-            : rawIso;
-
-          return {
-            id: `pdf-m-${mIdx}-${Date.now()}`,
-            date: snappedDate,
-            rawDateLabel: typeof m.rawDateLabel === 'string' ? m.rawDateLabel : '',
-            meetingTitle: typeof m.meetingTitle === 'string' ? m.meetingTitle : '',
-            meetingKind: kind,
-            additionalAssignments: Array.isArray(m.additionalAssignments)
-              ? m.additionalAssignments.map((aObj: unknown, aIdx: number) => {
-                  const a = aObj as Record<string, unknown>;
-                  const conf =
-                    a.confidence === 'high' || a.confidence === 'medium'
-                      ? a.confidence
-                      : 'low';
-                  const candidateId =
-                    typeof a.matchedPersonId === 'string' && peopleById.has(a.matchedPersonId)
-                      ? a.matchedPersonId
-                      : null;
-                  return {
-                    id: `pdf-a-${mIdx}-${aIdx}-${Date.now()}`,
-                    rawPersonName:
-                      typeof a.rawPersonName === 'string' ? a.rawPersonName : 'Sin nombre',
-                    matchedPersonId: conf === 'high' ? candidateId : null,
-                    confidence: conf,
-                    assignmentType:
-                      typeof a.assignmentType === 'string' ? a.assignmentType : 'Asignación',
-                    section: typeof a.section === 'string' ? a.section : '',
-                    omitted: false,
-                  };
-                })
-              : [],
-          };
-        }
-      );
-
-      setParsedMeetings(normalized);
-      setWarnings(Array.isArray(data.warnings) ? data.warnings : []);
-      const omittedExternal =
-        typeof data.filteredOutCount === 'number' ? data.filteredOutCount : 0;
-      setFilteredOutCount(omittedExternal);
-      if (normalized.length === 0) {
+      if (result.meetings.length === 0) {
         setErrorMsg(
-          omittedExternal > 0
-            ? `No se encontraron asignaciones de integrantes del equipo (se omitieron ${omittedExternal} asignaciones de personas externas).`
-            : 'No se detectaron fechas ni asignaciones de integrantes del equipo en los PDF seleccionados.'
+          result.filteredOutCount > 0
+            ? `No se encontraron asignaciones de integrantes del equipo (se omitieron ${result.filteredOutCount} asignaciones de personas externas).`
+            : 'No se detectaron fechas ni asignaciones de integrantes del equipo con las reglas estándar en los PDF seleccionados.'
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error al procesar los archivos PDF.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Error al leer localmente los archivos PDF.'
+      );
     } finally {
       setAnalyzing(false);
     }
@@ -473,6 +285,19 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
           ),
         };
       })
+    );
+  };
+
+  const handleToggleAllPrayers = () => {
+    if (prayerStats.total === 0) return;
+    const shouldOmit = prayerStats.active > 0;
+    setParsedMeetings((prev) =>
+      prev.map((m) => ({
+        ...m,
+        additionalAssignments: m.additionalAssignments.map((a) =>
+          isPrayerAssignment(a.assignmentType) ? { ...a, omitted: shouldOmit } : a
+        ),
+      }))
     );
   };
 
@@ -814,7 +639,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
             Asignaciones
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Extrae asignaciones del programa desde archivos PDF con IA o agrégalas manualmente por fecha.
+            Extrae asignaciones del programa desde archivos PDF por reglas o agrégalas manualmente por fecha.
           </p>
         </div>
 
@@ -831,7 +656,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Leer PDF con IA
+            Leer PDF sin IA
           </button>
           <button
             type="button"
@@ -851,32 +676,9 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 space-y-2.5">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-          {showAuthRecovery && (
-            <div className="flex flex-wrap items-center gap-2 pl-6">
-              <a
-                href={typeof window !== 'undefined' ? window.location.href : '/'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 px-3 rounded-lg bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-800"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Abrir en pestaña nueva
-              </a>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="h-9 px-3 rounded-lg border border-rose-300 bg-white text-rose-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Recargar página
-              </button>
-            </div>
-          )}
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
         </div>
       )}
 
@@ -1217,22 +1019,26 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
               <button
                 type="button"
                 disabled={selectedFiles.length === 0 || analyzing}
-                onClick={handleAnalyzePdfs}
+                onClick={handleAnalyzePdfsLocally}
                 className="h-12 px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
               >
                 {analyzing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Analizando PDF...
+                    Leyendo PDF...
                   </>
                 ) : (
                   <>
-                    <FileUp className="w-4 h-4" />
-                    Analizar con IA
+                    <ListFilter className="w-4 h-4" />
+                    Leer PDF sin IA
                   </>
                 )}
               </button>
             </div>
+
+            <p className="text-xs text-slate-500">
+              Analiza el programa al instante en tu navegador usando reglas del formato estándar (Tesoros, Maestros, Vida Cristiana y Fin de semana).
+            </p>
 
             {selectedFiles.length > 0 && (
               <div className="flex flex-wrap gap-2">
@@ -1261,203 +1067,323 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
           {/* Review Screen */}
           {parsedMeetings.length > 0 && (
             <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Revisión previa a la importación
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    Solo integrantes del equipo · {parsedMeetings.length} reuniones ·{' '}
-                    {totalIncludedAssignments} asignaciones confirmadas
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-bold tracking-tight text-slate-900">
+                      Revisión previa a la importación
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Lectura por reglas · Solo integrantes del equipo
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
+                    <select
+                      aria-label="Modo de importación al cronograma"
+                      value={mergeMode}
+                      onChange={(e) =>
+                        setMergeMode(e.target.value as 'append' | 'replace_pdf')
+                      }
+                      className="h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer"
+                    >
+                      <option value="replace_pdf">
+                        Reemplazar importaciones PDF previas de esas fechas
+                      </option>
+                      <option value="append">Sumar a asignaciones existentes</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={unresolvedCount > 0 || invalidDateCount > 0 || saving}
+                      onClick={handleApproveImport}
+                      className="h-10 px-5 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                    >
+                      {saving ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Guardando...
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" />
+                          Aprobar e importar al cronograma
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-4 mt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                    <span className="text-slate-500">
+                      Reuniones{' '}
+                      <strong className="font-semibold text-slate-900 ml-1">
+                        {parsedMeetings.length}
+                      </strong>
+                    </span>
+                    <span className="text-slate-500">
+                      Confirmadas{' '}
+                      <strong className="font-semibold text-emerald-700 ml-1">
+                        {totalIncludedAssignments}
+                      </strong>
+                    </span>
                     {filteredOutCount > 0 && (
-                      <span className="text-slate-500 ml-1.5">
-                        · {filteredOutCount} externas omitidas
+                      <span className="text-slate-500">
+                        Externas omitidas{' '}
+                        <strong className="font-semibold text-slate-700 ml-1">
+                          {filteredOutCount}
+                        </strong>
                       </span>
                     )}
                     {unresolvedCount > 0 && (
-                      <span className="text-amber-700 font-semibold ml-1.5">
-                        · {unresolvedCount} requieren revisión manual
+                      <span className="inline-flex items-center gap-1.5 text-amber-700 font-semibold">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        {unresolvedCount}{' '}
+                        {unresolvedCount === 1
+                          ? 'requiere revisión manual'
+                          : 'requieren revisión manual'}
                       </span>
                     )}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <select
-                    value={mergeMode}
-                    onChange={(e) =>
-                      setMergeMode(e.target.value as 'append' | 'replace_pdf')
-                    }
-                    className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700"
-                  >
-                    <option value="replace_pdf">
-                      Reemplazar importaciones PDF previas de esas fechas
-                    </option>
-                    <option value="append">Sumar a asignaciones existentes</option>
-                  </select>
+                  </div>
 
                   <button
                     type="button"
-                    disabled={unresolvedCount > 0 || invalidDateCount > 0 || saving}
-                    onClick={handleApproveImport}
-                    className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                    disabled={prayerStats.total === 0}
+                    onClick={handleToggleAllPrayers}
+                    className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      prayerStats.total > 0 && prayerStats.active === 0
+                        ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                        : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200/70'
+                    }`}
                   >
-                    {saving ? 'Guardando...' : 'Aprobar e importar al cronograma'}
+                    {prayerStats.total > 0 && prayerStats.active === 0 ? (
+                      <>
+                        <Plus className="w-3.5 h-3.5" />
+                        Incluir todas las oraciones ({prayerStats.total})
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        {prayerStats.active > 0
+                          ? `Omitir todas las oraciones (${prayerStats.active})`
+                          : 'Incluir todas las oraciones'}
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
 
               {warnings.length > 0 && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
-                  <div className="font-semibold">Observaciones de la lectura IA:</div>
-                  {warnings.map((w, i) => (
-                    <div key={i}>· {w}</div>
-                  ))}
+                <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-semibold">Observaciones de la lectura</div>
+                    {warnings.map((w, i) => (
+                      <div key={i} className="text-amber-800">
+                        {w}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
-              {parsedMeetings.map((pm, mIdx) => (
-                <div
-                  key={pm.id}
-                  className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
-                >
-                  <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <select
-                        value={pm.meetingKind}
-                        onChange={(e) =>
-                          updateMeetingKind(
-                            mIdx,
-                            e.target.value as 'midweek' | 'weekend'
-                          )
-                        }
-                        className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
-                      >
-                        <option value="midweek">Semana ({midweekLabel})</option>
-                        <option value="weekend">Fin de semana ({weekendLabel})</option>
-                      </select>
-                      <input
-                        type="date"
-                        value={pm.date}
-                        onChange={(e) => updateMeetingDate(mIdx, e.target.value)}
-                        className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold tabular-nums"
-                      />
-                      <div>
-                        <div className="text-sm font-bold text-slate-900">
-                          {pm.date ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
+              {parsedMeetings.map((pm, mIdx) => {
+                const activeCount = pm.additionalAssignments.filter((a) => !a.omitted).length;
+                const meetingUnresolvedCount = pm.additionalAssignments.filter(
+                  (a) => !a.omitted && !a.matchedPersonId
+                ).length;
+
+                return (
+                  <div
+                    key={pm.id}
+                    className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
+                  >
+                    <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <h3 className="text-base font-bold tracking-tight text-slate-900 capitalize">
+                            {pm.date ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
+                          </h3>
+                          <span className="text-xs font-medium text-slate-500 tabular-nums">
+                            · {activeCount}{' '}
+                            {activeCount === 1 ? 'asignación' : 'asignaciones'}
+                          </span>
+                          {meetingUnresolvedCount > 0 && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 tabular-nums">
+                              · <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              {meetingUnresolvedCount} por vincular
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-slate-500">
+                        <div className="text-xs text-slate-500 mt-0.5 truncate">
                           Detectado en PDF: &ldquo;{pm.rawDateLabel}&rdquo;
                           {pm.meetingTitle ? ` · ${pm.meetingTitle}` : ''}
                         </div>
                       </div>
-                    </div>
-                  </div>
 
-                  <div className="divide-y divide-slate-100">
-                    {pm.additionalAssignments.map((a) => {
-                      const needsReview = !a.omitted && !a.matchedPersonId;
-                      return (
-                        <div
-                          key={a.id}
-                          className={`p-4 flex flex-col lg:flex-row lg:items-center gap-3 ${
-                            a.omitted
-                              ? 'bg-slate-50/70 opacity-55'
-                              : needsReview
-                              ? 'bg-amber-50/50'
-                              : ''
-                          }`}
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <select
+                          aria-label="Tipo de reunión"
+                          value={pm.meetingKind}
+                          onChange={(e) =>
+                            updateMeetingKind(
+                              mIdx,
+                              e.target.value as 'midweek' | 'weekend'
+                            )
+                          }
+                          className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer"
                         >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-semibold text-slate-900">
-                                Leído: &ldquo;{a.rawPersonName}&rdquo;
-                              </span>
-                              <span className="text-slate-400">·</span>
-                              <span
-                                className={`font-semibold ${
-                                  needsReview
-                                    ? 'text-amber-700'
-                                    : a.omitted
-                                    ? 'text-slate-500'
-                                    : 'text-emerald-700'
-                                }`}
-                              >
-                                {a.omitted
-                                  ? 'Omitido'
-                                  : needsReview
-                                  ? 'Requiere revisión manual'
-                                  : 'Coincidencia confirmada'}
-                              </span>
-                              {a.section && (
-                                <>
-                                  <span className="text-slate-400">·</span>
-                                  <span className="text-slate-500">{a.section}</span>
-                                </>
-                              )}
+                          <option value="midweek">Semana ({midweekLabel})</option>
+                          <option value="weekend">Fin de semana ({weekendLabel})</option>
+                        </select>
+                        <input
+                          aria-label="Fecha de reunión"
+                          type="date"
+                          value={pm.date}
+                          onChange={(e) => updateMeetingDate(mIdx, e.target.value)}
+                          className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="hidden lg:grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-center gap-3 px-5 py-2.5 bg-white border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <span>Lectura del PDF</span>
+                      <span>Integrante del equipo</span>
+                      <span>Asignación</span>
+                      <span className="w-[78px] text-right">Estado</span>
+                    </div>
+
+                    <div className="divide-y divide-slate-100">
+                      {pm.additionalAssignments.map((a) => {
+                        const needsReview = !a.omitted && !a.matchedPersonId;
+                        const matchedPerson = a.matchedPersonId
+                          ? peopleById.get(a.matchedPersonId)
+                          : undefined;
+
+                        return (
+                          <div
+                            key={a.id}
+                            className={`px-5 py-3.5 grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-start lg:items-center gap-3 transition-colors ${
+                              a.omitted
+                                ? 'bg-slate-50/70 opacity-60'
+                                : needsReview
+                                ? 'bg-amber-50/45'
+                                : 'hover:bg-slate-50/60'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                {needsReview ? (
+                                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                ) : matchedPerson && !a.omitted ? (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                    style={{ backgroundColor: matchedPerson.color }}
+                                  />
+                                ) : (
+                                  <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 shrink-0" />
+                                )}
+                                <span
+                                  className={`text-sm font-semibold truncate ${
+                                    a.omitted
+                                      ? 'line-through text-slate-500'
+                                      : 'text-slate-900'
+                                  }`}
+                                >
+                                  {a.rawPersonName}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs mt-0.5 pl-4.5">
+                                <span
+                                  className={`font-medium ${
+                                    needsReview
+                                      ? 'text-amber-700'
+                                      : a.omitted
+                                      ? 'text-slate-500'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {a.omitted
+                                    ? 'Omitida'
+                                    : needsReview
+                                    ? 'Revisar vínculo'
+                                    : 'Confirmada'}
+                                </span>
+                                {a.section && (
+                                  <>
+                                    <span className="text-slate-300" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="text-slate-500 truncate">
+                                      {a.section}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
 
-                            <div className="mt-2 flex flex-col sm:flex-row gap-2">
-                              <select
-                                disabled={a.omitted}
-                                value={a.matchedPersonId || ''}
-                                onChange={(e) =>
-                                  updateAssignment(mIdx, a.id, {
-                                    matchedPersonId: e.target.value || null,
-                                    confidence: e.target.value ? 'high' : 'low',
-                                  })
-                                }
-                                className={`h-10 px-3 rounded-xl border text-xs font-medium sm:w-56 ${
-                                  needsReview
-                                    ? 'border-amber-400 bg-white text-amber-950'
-                                    : 'border-slate-200 bg-white text-slate-800'
-                                }`}
-                              >
-                                <option value="">-- Vincular integrante --</option>
-                                {people.map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                              </select>
-
-                              <input
-                                type="text"
-                                list="extra-assignment-types"
-                                disabled={a.omitted}
-                                value={a.assignmentType}
-                                onChange={(e) =>
-                                  updateAssignment(mIdx, a.id, {
-                                    assignmentType: e.target.value,
-                                  })
-                                }
-                                placeholder="Tipo de asignación"
-                                className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-end shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateAssignment(mIdx, a.id, { omitted: !a.omitted })
+                            <select
+                              aria-label={`Integrante para ${a.rawPersonName}`}
+                              disabled={a.omitted}
+                              value={a.matchedPersonId || ''}
+                              onChange={(e) =>
+                                updateAssignment(mIdx, a.id, {
+                                  matchedPersonId: e.target.value || null,
+                                  confidence: e.target.value ? 'high' : 'low',
+                                })
                               }
-                              className={`h-9 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
-                                a.omitted
-                                  ? 'border-slate-300 bg-white text-slate-700'
-                                  : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                              className={`h-9 w-full px-3 rounded-xl border text-xs font-medium focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-100 ${
+                                needsReview
+                                  ? 'border-amber-400 bg-white text-amber-950'
+                                  : 'border-slate-200 bg-white text-slate-800'
                               }`}
                             >
-                              {a.omitted ? 'Incluir' : 'Omitir'}
-                            </button>
+                              <option value="">-- Vincular integrante --</option>
+                              {people.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </select>
+
+                            <input
+                              aria-label={`Tipo de asignación para ${a.rawPersonName}`}
+                              type="text"
+                              list="extra-assignment-types"
+                              disabled={a.omitted}
+                              value={a.assignmentType}
+                              onChange={(e) =>
+                                updateAssignment(mIdx, a.id, {
+                                  assignmentType: e.target.value,
+                                })
+                              }
+                              placeholder="Tipo de asignación"
+                              className="h-9 w-full px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors disabled:cursor-not-allowed disabled:bg-slate-100"
+                            />
+
+                            <div className="flex items-center justify-end lg:w-[78px] shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateAssignment(mIdx, a.id, { omitted: !a.omitted })
+                                }
+                                className={`h-9 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                                  a.omitted
+                                    ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50/60'
+                                }`}
+                              >
+                                {a.omitted ? 'Incluir' : 'Omitir'}
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </>

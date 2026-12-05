@@ -44,7 +44,7 @@ export const DEFAULT_EXTRA_ASSIGNMENT_TYPES = [
   'Busquemos perlas escondidas',
   'Seamos mejores maestros',
   'Presidencia',
-  'Tesoros',
+  'Tesoros de la Biblia',
   'Discurso público',
   'Oración',
 ];
