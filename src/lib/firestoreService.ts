@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -120,6 +121,20 @@ export function subscribeIsAdmin(
       onStatus(false);
     }
   );
+}
+
+export async function fetchPublicPeopleOnce(): Promise<TeamPerson[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'people'), where('isPublic', '==', true))
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<TeamPerson, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    console.warn('No se pudo precargar la lista de integrantes:', err);
+    return [];
+  }
 }
 
 export function subscribePublicCollections(callbacks: {

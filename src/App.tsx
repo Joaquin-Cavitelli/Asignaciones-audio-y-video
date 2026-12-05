@@ -24,6 +24,7 @@ const StatsHistoryModule = lazy(() =>
   import('./components/StatsHistoryModule').then((m) => ({ default: m.StatsHistoryModule }))
 );
 import {
+  fetchPublicPeopleOnce,
   seedDefaultMicrofonistas,
   subscribeAdmins,
   subscribeAuditLogs,
@@ -83,6 +84,17 @@ function readPublicCache(): PublicBootstrapCache | null {
   }
 }
 
+const WAS_ADMIN_KEY = 'asignaciones_av_was_admin_v1';
+
+function readWasLastAdmin(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(WAS_ADMIN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const TabLoadingFallback = () => (
   <div className="space-y-4">
     <div className="h-8 w-56 bg-slate-200/70 rounded-lg animate-pulse" />
@@ -96,6 +108,7 @@ const TabLoadingFallback = () => (
 
 function MainApp() {
   const initialCache = useMemo(() => readPublicCache(), []);
+  const wasLastAdmin = useMemo(() => readWasLastAdmin(), []);
   const [activeTab, setActiveTab] = useState<NavTab>('schedule');
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -111,6 +124,9 @@ function MainApp() {
   const [microfonistas, setMicrofonistas] = useState<MicrofonistaPerson[]>(
     initialCache?.microfonistas ?? []
   );
+  const [peopleLoaded, setPeopleLoaded] = useState(Boolean(initialCache && initialCache.people.length > 0));
+  const [snapshotsLoaded, setSnapshotsLoaded] = useState(Boolean(initialCache && initialCache.snapshots.length > 0));
+  const [meetingsLoaded, setMeetingsLoaded] = useState(Boolean(initialCache && initialCache.meetings.length > 0));
   const [microfonistasLoaded, setMicrofonistasLoaded] = useState(false);
   const autoSeededMicrosRef = useRef(false);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -149,11 +165,21 @@ function MainApp() {
           (adminStatus) => {
             setIsAdmin(adminStatus);
             setAuthReady(true);
+            try {
+              window.localStorage.setItem(WAS_ADMIN_KEY, adminStatus ? '1' : '0');
+            } catch {
+              // ignore
+            }
           }
         );
       } else {
         setIsAdmin(false);
         setAuthReady(true);
+        try {
+          window.localStorage.setItem(WAS_ADMIN_KEY, '0');
+        } catch {
+          // ignore
+        }
       }
     });
     return () => {
@@ -163,47 +189,73 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let secondaryStarted = false;
+    let unsubSnapshots: (() => void) | null = null;
+    let unsubMicrofonistas: (() => void) | null = null;
+
+    const startSecondarySubscriptions = () => {
+      if (cancelled || secondaryStarted) return;
+      secondaryStarted = true;
+      unsubSnapshots = subscribeScheduleSnapshots(
+        (list) => {
+          setSnapshots(list);
+          setSnapshotsLoaded(true);
+          setDataLoaded(true);
+        },
+        (err) => setFatalError(err)
+      );
+      unsubMicrofonistas = subscribeMicrofonistas(
+        (list) => {
+          setMicrofonistas(list);
+          setMicrofonistasLoaded(true);
+        },
+        (err) => setFatalError(err)
+      );
+    };
+
+    // Prioritize tiny `people` query first so first-time users see the member selector immediately
+    fetchPublicPeopleOnce().then((list) => {
+      if (cancelled) return;
+      if (list.length > 0) {
+        setPeople((prev) => (prev.length > 0 ? prev : list));
+      }
+      setPeopleLoaded(true);
+      startSecondarySubscriptions();
+    });
+
     const unsub = subscribePublicCollections({
       onSettings: (s) => {
         setSettings(s);
-        setDataLoaded(true);
       },
       onTasks: (t) => {
         setTasks(t);
-        setDataLoaded(true);
       },
       onPeople: (p) => {
         setPeople(p);
-        setDataLoaded(true);
+        setPeopleLoaded(true);
+        startSecondarySubscriptions();
       },
       onExceptions: (ex) => {
         setExceptions(ex);
-        setDataLoaded(true);
       },
       onMeetings: (m) => {
         setMeetings(m);
+        setMeetingsLoaded(true);
         setDataLoaded(true);
       },
       onError: (err) => setFatalError(err),
     });
 
-    const unsubSnapshots = subscribeScheduleSnapshots(
-      (list) => setSnapshots(list),
-      (err) => setFatalError(err)
-    );
-
-    const unsubMicrofonistas = subscribeMicrofonistas(
-      (list) => {
-        setMicrofonistas(list);
-        setMicrofonistasLoaded(true);
-      },
-      (err) => setFatalError(err)
-    );
+    // Guarantee secondary subscriptions start in parallel even if `people` is slow on mobile
+    const parallelTimer = window.setTimeout(startSecondarySubscriptions, 300);
 
     return () => {
+      cancelled = true;
+      window.clearTimeout(parallelTimer);
       unsub();
-      unsubSnapshots();
-      unsubMicrofonistas();
+      if (unsubSnapshots) unsubSnapshots();
+      if (unsubMicrofonistas) unsubMicrofonistas();
     };
   }, []);
 
@@ -334,110 +386,100 @@ function MainApp() {
       onSignIn={handleSignIn}
       onSignOut={handleSignOut}
     >
-      {!dataLoaded ? (
-        <div className="space-y-4">
-          <div className="h-8 w-64 bg-slate-200/70 rounded-lg animate-pulse" />
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-            {[1, 2, 3, 4, 5].map((i) => (
-              <div key={i} className="h-12 bg-slate-100 rounded-xl animate-pulse" />
-            ))}
-          </div>
-        </div>
+      {activeTab === 'schedule' ? (
+        <ScheduleBoard
+          meetings={meetings}
+          snapshots={snapshots}
+          people={people}
+          tasks={tasks}
+          organizationName={orgName}
+          extraAssignmentTypes={settings?.extraAssignmentTypes}
+          isAdmin={isAdmin}
+          authReady={authReady}
+          authLoading={authLoading}
+          dataLoading={isAdmin ? !meetingsLoaded : !snapshotsLoaded}
+          peopleLoading={!peopleLoaded}
+          allowEarlyViewerPrompt={!wasLastAdmin}
+          onAdminSignIn={handleSignIn}
+          actorEmail={actorEmail}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+        />
+      ) : !dataLoaded ? (
+        <TabLoadingFallback />
       ) : (
-        <>
-          {activeTab === 'schedule' && (
-            <ScheduleBoard
-              meetings={meetings}
-              snapshots={snapshots}
-              people={people}
+        <Suspense fallback={<TabLoadingFallback />}>
+          {activeTab === 'generator' && (
+            <ScheduleGeneratorModule
+              settings={settings}
+              exceptions={exceptions}
               tasks={tasks}
-              organizationName={orgName}
-              extraAssignmentTypes={settings?.extraAssignmentTypes}
+              people={people}
+              meetings={meetings}
+              historicalMeetings={meetingsWithArchived}
               isAdmin={isAdmin}
-              authReady={authReady}
-              authLoading={authLoading}
-              onAdminSignIn={handleSignIn}
               actorEmail={actorEmail}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onSuccessNavigate={() => setActiveTab('schedule')}
             />
           )}
 
-          {activeTab !== 'schedule' && (
-            <Suspense fallback={<TabLoadingFallback />}>
-              {activeTab === 'generator' && (
-                <ScheduleGeneratorModule
-                  settings={settings}
-                  exceptions={exceptions}
-                  tasks={tasks}
-                  people={people}
-                  meetings={meetings}
-                  historicalMeetings={meetingsWithArchived}
-                  isAdmin={isAdmin}
-                  actorEmail={actorEmail}
-                  onSuccessNavigate={() => setActiveTab('schedule')}
-                />
-              )}
-
-              {activeTab === 'pdf' && (
-                <PdfImportModule
-                  people={people}
-                  meetings={meetings}
-                  tasks={tasks}
-                  settings={settings}
-                  isAdmin={isAdmin}
-                  actorEmail={actorEmail}
-                  onSuccessNavigate={() => setActiveTab('schedule')}
-                  onNavigateGenerator={() => setActiveTab('generator')}
-                />
-              )}
-
-              {activeTab === 'people' && (
-                <PeopleModule
-                  people={people}
-                  tasks={tasks}
-                  meetings={meetingsWithArchived}
-                  isAdmin={isAdmin}
-                  actorEmail={actorEmail}
-                />
-              )}
-
-              {activeTab === 'microfonistas' && (
-                <MicrofonistasModule
-                  microfonistas={microfonistas}
-                  isAdmin={isAdmin}
-                  actorEmail={actorEmail}
-                  onBackToSchedule={() => setActiveTab('schedule')}
-                />
-              )}
-
-              {activeTab === 'stats' && (
-                <StatsHistoryModule
-                  people={people}
-                  tasks={tasks}
-                  meetings={meetingsWithArchived}
-                  currentMeetings={currentBoardMeetings}
-                  archivedOnlyDates={archivedOnlyDates}
-                  archivedCount={snapshots.length}
-                  auditLogs={auditLogs}
-                  isAdmin={isAdmin}
-                />
-              )}
-
-              {activeTab === 'settings' && (
-                <SettingsModule
-                  settings={settings}
-                  exceptions={exceptions}
-                  tasks={tasks}
-                  isAdmin={isAdmin}
-                  isBootstrappedAdmin={isBootstrappedAdmin}
-                  actorEmail={actorEmail}
-                  registeredUsers={registeredUsers}
-                  adminUsers={adminUsers}
-                />
-              )}
-            </Suspense>
+          {activeTab === 'pdf' && (
+            <PdfImportModule
+              people={people}
+              meetings={meetings}
+              tasks={tasks}
+              settings={settings}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+              onSuccessNavigate={() => setActiveTab('schedule')}
+              onNavigateGenerator={() => setActiveTab('generator')}
+            />
           )}
-        </>
+
+          {activeTab === 'people' && (
+            <PeopleModule
+              people={people}
+              tasks={tasks}
+              meetings={meetingsWithArchived}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+            />
+          )}
+
+          {activeTab === 'microfonistas' && (
+            <MicrofonistasModule
+              microfonistas={microfonistas}
+              isAdmin={isAdmin}
+              actorEmail={actorEmail}
+              onBackToSchedule={() => setActiveTab('schedule')}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <StatsHistoryModule
+              people={people}
+              tasks={tasks}
+              meetings={meetingsWithArchived}
+              currentMeetings={currentBoardMeetings}
+              archivedOnlyDates={archivedOnlyDates}
+              archivedCount={snapshots.length}
+              auditLogs={auditLogs}
+              isAdmin={isAdmin}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsModule
+              settings={settings}
+              exceptions={exceptions}
+              tasks={tasks}
+              isAdmin={isAdmin}
+              isBootstrappedAdmin={isBootstrappedAdmin}
+              actorEmail={actorEmail}
+              registeredUsers={registeredUsers}
+              adminUsers={adminUsers}
+            />
+          )}
+        </Suspense>
       )}
     </AppShell>
   );

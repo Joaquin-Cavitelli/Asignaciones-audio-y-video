@@ -100,6 +100,9 @@ interface ScheduleBoardProps {
   isAdmin: boolean;
   authReady?: boolean;
   authLoading?: boolean;
+  dataLoading?: boolean;
+  peopleLoading?: boolean;
+  allowEarlyViewerPrompt?: boolean;
   onAdminSignIn?: () => void;
   actorEmail: string;
   onNavigateTab: (tab: 'generator' | 'pdf' | 'people' | 'microfonistas' | 'settings') => void;
@@ -133,6 +136,9 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   isAdmin,
   authReady = true,
   authLoading = false,
+  dataLoading = false,
+  peopleLoading = false,
+  allowEarlyViewerPrompt = false,
   onAdminSignIn,
   actorEmail,
   onNavigateTab,
@@ -1429,9 +1435,9 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
 
   const showViewerIdentityPrompt =
     !isAdmin &&
-    authReady &&
+    (authReady || allowEarlyViewerPrompt) &&
     (viewerIdentity === null || pickingViewerIdentity) &&
-    viewerSelectablePeople.length > 0;
+    (viewerSelectablePeople.length > 0 || peopleLoading);
 
   const canDismissViewerModal = Boolean(pickingViewerIdentity && viewerIdentity !== null);
 
@@ -1456,7 +1462,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
           <div className="w-full max-w-xl mx-auto flex items-start justify-between gap-3 shrink-0 pt-1">
             <div className="min-w-0">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
-                {organizationName || 'Gestor de Reuniones'}
+                {organizationName || 'Asignaciones AV'}
               </div>
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
                 Selecciona integrante
@@ -1466,45 +1472,56 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
 
           <div className="w-full max-w-xl mx-auto flex-1 min-h-0 flex items-center justify-center py-3 overflow-hidden">
             <div className="w-full max-h-full bg-white border border-slate-200 rounded-2xl shadow-xs p-3 sm:p-4 flex flex-col gap-3 overflow-hidden">
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 overflow-hidden">
-                {viewerSelectablePeople.map((person) => {
-                  const isCurrent =
-                    viewerIdentity?.mode === 'person' &&
-                    ((person.personId && viewerIdentity.personId === person.personId) ||
-                      viewerIdentity.name.trim().toLowerCase() === person.name.trim().toLowerCase());
-                  return (
-                    <button
-                      key={person.key}
-                      type="button"
-                      onClick={() => selectViewerPerson(person)}
-                      className={`${
-                        isDensePeopleGrid ? 'min-h-[40px] px-2.5 py-1.5' : 'min-h-[46px] px-3 py-2.5'
-                      } rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer active:scale-[0.98] ${
-                        isCurrent
-                          ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-900 hover:bg-white hover:border-slate-300 hover:shadow-2xs'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                            isCurrent ? 'ring-2 ring-white/30' : 'border border-black/10'
-                          }`}
-                          style={{ backgroundColor: person.color || '#334155' }}
-                        />
-                        <span
-                          className={`${
-                            isDensePeopleGrid ? 'text-xs sm:text-sm' : 'text-sm'
-                          } font-semibold truncate`}
-                        >
-                          {person.name}
+              {viewerSelectablePeople.length === 0 && peopleLoading ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[1, 2, 3, 4, 5, 6].map((idx) => (
+                    <div
+                      key={idx}
+                      className="min-h-[46px] rounded-xl border border-slate-100 bg-slate-100/80 animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 overflow-hidden">
+                  {viewerSelectablePeople.map((person) => {
+                    const isCurrent =
+                      viewerIdentity?.mode === 'person' &&
+                      ((person.personId && viewerIdentity.personId === person.personId) ||
+                        viewerIdentity.name.trim().toLowerCase() === person.name.trim().toLowerCase());
+                    return (
+                      <button
+                        key={person.key}
+                        type="button"
+                        onClick={() => selectViewerPerson(person)}
+                        className={`${
+                          isDensePeopleGrid ? 'min-h-[40px] px-2.5 py-1.5' : 'min-h-[46px] px-3 py-2.5'
+                        } rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+                          isCurrent
+                            ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50/70 text-slate-900 hover:bg-white hover:border-slate-300 hover:shadow-2xs'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                              isCurrent ? 'ring-2 ring-white/30' : 'border border-black/10'
+                            }`}
+                            style={{ backgroundColor: person.color || '#334155' }}
+                          />
+                          <span
+                            className={`${
+                              isDensePeopleGrid ? 'text-xs sm:text-sm' : 'text-sm'
+                            } font-semibold truncate`}
+                          >
+                            {person.name}
+                          </span>
                         </span>
-                      </span>
-                      {isCurrent && <Check className="w-4 h-4 shrink-0 text-white" />}
-                    </button>
-                  );
-                })}
-              </div>
+                        {isCurrent && <Check className="w-4 h-4 shrink-0 text-white" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="pt-2.5 border-t border-slate-100 shrink-0">
                 <button
@@ -1551,10 +1568,26 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       </div>
     ) : null;
 
+  // Loading Skeleton if user selects an option before schedule data finishes arriving in background
+  if (sourceMeetings.length === 0 && dataLoading) {
+    return (
+      <div className="space-y-4">
+        {renderViewerIdentityModal()}
+        <div className="h-8 w-48 bg-slate-200/70 rounded-lg animate-pulse" />
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-14 bg-slate-100 rounded-xl animate-pulse" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   // Empty State when no published (admin) or archived (non-admin) schedule meetings exist yet
   if (sourceMeetings.length === 0) {
     return (
       <div className="space-y-6">
+        {renderViewerIdentityModal()}
         <div className="flex items-start justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
