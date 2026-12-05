@@ -278,11 +278,13 @@ function evaluateCandidatesForSlot(
   date: string,
   meetingIndex: number,
   task: TaskDefinition,
+  allTasks: TaskDefinition[],
   eligiblePeople: TeamPerson[],
   sameDayAssignedPersonIds: Set<string>,
   additionalPersonIdsOnDate: Set<string>,
   runningState: Map<string, RunningPersonState>
 ): CandidateEvaluation[] {
+  const activeTaskIds = allTasks.map((t) => t.id);
   const eligiblePool: Array<{
     person: TeamPerson;
     st: RunningPersonState;
@@ -294,6 +296,7 @@ function evaluateCandidatesForSlot(
     effCumTask: number;
     effBatchTotal: number;
     effCumTotal: number;
+    personalTaskGap: number;
   }> = [];
 
   for (const person of eligiblePeople) {
@@ -330,6 +333,14 @@ function evaluateCandidatesForSlot(
     const effCumTask = (taskCount - batchTaskCount) + effBatchTask;
     const effCumTotal = (totalTechCount - batchTotalCount) + effBatchTotal;
 
+    const enabledIds = activeTaskIds.filter((id) => person.enabledTaskIds.includes(id));
+    let personalTaskGap = 0;
+    if (enabledIds.length > 1) {
+      const enabledCounts = enabledIds.map((id) => st.perTask[id] || 0);
+      const minPersonalTask = Math.min(...enabledCounts);
+      personalTaskGap = Math.max(0, taskCount - minPersonalTask);
+    }
+
     eligiblePool.push({
       person,
       st,
@@ -341,6 +352,7 @@ function evaluateCandidatesForSlot(
       effCumTask,
       effBatchTotal,
       effCumTotal,
+      personalTaskGap,
     });
   }
 
@@ -361,6 +373,7 @@ function evaluateCandidatesForSlot(
       effCumTask,
       effBatchTotal,
       effCumTotal,
+      personalTaskGap,
     } = entry;
     const daysSinceLastTech =
       st.lastTechDate && st.lastTechDate < date ? diffDaysIso(st.lastTechDate, date) : null;
@@ -374,15 +387,17 @@ function evaluateCandidatesForSlot(
     const cumTotalGap = effCumTotal - minEffCumTotal;
 
     const taskEquityScore =
-      batchTaskGap * 16 +
-      batchTaskGap * batchTaskGap * 5 +
-      cumTaskGap * 10 +
-      cumTaskGap * cumTaskGap * 3;
+      cumTaskGap * 24 +
+      cumTaskGap * cumTaskGap * 9 +
+      batchTaskGap * 6 +
+      batchTaskGap * batchTaskGap * 2 +
+      personalTaskGap * 10 +
+      personalTaskGap * personalTaskGap * 3;
     const totalEquityScore =
-      batchTotalGap * 22 +
-      batchTotalGap * batchTotalGap * 9 +
-      cumTotalGap * 14 +
-      cumTotalGap * cumTotalGap * 5;
+      cumTotalGap * 26 +
+      cumTotalGap * cumTotalGap * 10 +
+      batchTotalGap * 12 +
+      batchTotalGap * batchTotalGap * 4;
     const rotationPenalty = sameTaskAsLastTime ? 4 : 0;
     const consecutivePenalty = workedPreviousMeeting ? 3 : 0;
     const recencyBonus =
@@ -629,7 +644,7 @@ function computeGlobalScheduleCost(
     }
   }
 
-  // Per-task equity across eligible people for each task (normalized by workload capacity)
+  // Per-task equity across eligible people for each task (cumulative total general + current batch)
   let taskEquityCost = 0;
   for (const task of tasks) {
     const qualified = eligiblePeople.filter((p) => p.enabledTaskIds.includes(task.id));
@@ -649,11 +664,29 @@ function computeGlobalScheduleCost(
     for (let i = 0; i < qualified.length; i++) {
       const bg = effBatchCounts[i] - minBatch;
       const cg = effCumCounts[i] - minCum;
-      taskEquityCost += bg * 16 + bg * bg * 5 + cg * 10 + cg * cg * 3;
+      taskEquityCost += cg * 24 + cg * cg * 9 + bg * 6 + bg * bg * 2;
     }
   }
 
-  // Total technical equity across all active selected people (normalized by workload capacity)
+  // Within-person task distribution equity (balances Video/Audio/Plataforma per individual in Total general)
+  let personalTaskBalanceCost = 0;
+  for (const p of eligiblePeople) {
+    const enabledTasksForPerson = tasks.filter((t) => p.enabledTaskIds.includes(t.id));
+    if (enabledTasksForPerson.length <= 1) continue;
+
+    const cumCounts = enabledTasksForPerson.map((t) => {
+      const baseCount = baselineMap.get(p.id)?.perTask[t.id] || 0;
+      const batchCount = batchPerTask.get(p.id)?.[t.id] || 0;
+      return baseCount + batchCount;
+    });
+    const mean = cumCounts.reduce((acc, v) => acc + v, 0) / cumCounts.length;
+    for (const c of cumCounts) {
+      const diff = c - mean;
+      personalTaskBalanceCost += diff * diff * 12;
+    }
+  }
+
+  // Total technical equity across all active selected people (cumulative total general + current batch)
   let totalEquityCost = 0;
   if (eligiblePeople.length > 1) {
     const effBatchTotals = eligiblePeople.map((p) => {
@@ -670,12 +703,18 @@ function computeGlobalScheduleCost(
     for (let i = 0; i < eligiblePeople.length; i++) {
       const btg = effBatchTotals[i] - minBatchTotal;
       const ctg = effCumTotals[i] - minCumTotal;
-      totalEquityCost += btg * 22 + btg * btg * 9 + ctg * 14 + ctg * ctg * 5;
+      totalEquityCost += ctg * 26 + ctg * ctg * 10 + btg * 12 + btg * btg * 4;
     }
   }
 
   return Number(
-    (unassignedPenalty + taskEquityCost + totalEquityCost + rotationAndRestPenalty).toFixed(4)
+    (
+      unassignedPenalty +
+      taskEquityCost +
+      personalTaskBalanceCost +
+      totalEquityCost +
+      rotationAndRestPenalty
+    ).toFixed(4)
   );
 }
 
@@ -804,6 +843,7 @@ export function generateScheduleProposal(input: GenerateScheduleInput): Generate
         date,
         meetingIndex,
         task,
+        input.tasks,
         eligiblePeople,
         sameDayAssigned,
         additionalSet,
@@ -1064,6 +1104,7 @@ export function generateScheduleProposal(input: GenerateScheduleInput): Generate
         date,
         dIdx,
         task,
+        input.tasks,
         eligiblePeople,
         sameDayOthers,
         additionalSet,

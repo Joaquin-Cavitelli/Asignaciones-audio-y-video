@@ -67,7 +67,6 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [filteredOutCount, setFilteredOutCount] = useState(0);
   const [parsedMeetings, setParsedMeetings] = useState<ParsedPdfMeeting[]>([]);
-  const [mergeMode, setMergeMode] = useState<'append' | 'replace_pdf'>('replace_pdf');
 
   // Manual entry queue state
   const [manualDate, setManualDate] = useState(getTodayIso());
@@ -332,9 +331,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
         const baseAdditionals: AdditionalAssignment[] = currentBatchEntry
           ? currentBatchEntry.additionalAssignments
           : existing
-          ? mergeMode === 'replace_pdf'
-            ? existing.additionalAssignments.filter((a) => a.source !== 'pdf')
-            : [...existing.additionalAssignments]
+          ? existing.additionalAssignments.filter((a) => a.source !== 'pdf')
           : [];
 
         const newItems: AdditionalAssignment[] = included.map((a, idx) => {
@@ -656,7 +653,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Leer PDF sin IA
+            Leer PDF
           </button>
           <button
             type="button"
@@ -991,50 +988,51 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       {mode === 'pdf' && (
         <>
           {/* Upload Box */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <label className="flex-1 flex items-center gap-4 p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer">
-                <div className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-slate-900">
-                    Seleccionar archivos PDF (máx. 5)
+          {parsedMeetings.length === 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <label className="flex-1 flex items-center gap-4 p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer">
+                  <div className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                    <Upload className="w-5 h-5" />
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5 truncate">
-                    {selectedFiles.length > 0
-                      ? selectedFiles.map((f) => f.name).join(', ')
-                      : 'Programas semanales, asignaciones de Atalaya o vida y ministerio'}
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Seleccionar archivos PDF (máx. 5)
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5 truncate">
+                      {selectedFiles.length > 0
+                        ? selectedFiles.map((f) => f.name).join(', ')
+                        : 'Programas semanales, asignaciones de Atalaya o vida y ministerio'}
+                    </div>
                   </div>
-                </div>
-                <input
-                  type="file"
-                  accept="application/pdf"
-                  multiple
-                  onChange={handleFilesSelected}
-                  className="hidden"
-                />
-              </label>
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    multiple
+                    onChange={handleFilesSelected}
+                    className="hidden"
+                  />
+                </label>
 
-              <button
-                type="button"
-                disabled={selectedFiles.length === 0 || analyzing}
-                onClick={handleAnalyzePdfsLocally}
-                className="h-12 px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-              >
-                {analyzing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Leyendo PDF...
-                  </>
-                ) : (
-                  <>
-                    <ListFilter className="w-4 h-4" />
-                    Leer PDF sin IA
-                  </>
-                )}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={selectedFiles.length === 0 || analyzing}
+                  onClick={handleAnalyzePdfsLocally}
+                  className="h-12 px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+                >
+                  {analyzing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Leyendo PDF...
+                    </>
+                  ) : (
+                    <>
+                      <ListFilter className="w-4 h-4" />
+                      Leer PDF
+                    </>
+                  )}
+                </button>
+              </div>
 
             <p className="text-xs text-slate-500">
               Analiza el programa al instante en tu navegador usando reglas del formato estándar (Tesoros, Maestros, Vida Cristiana y Fin de semana).
@@ -1063,6 +1061,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Review Screen */}
           {parsedMeetings.length > 0 && (
@@ -1079,19 +1078,19 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                   </div>
 
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
-                    <select
-                      aria-label="Modo de importación al cronograma"
-                      value={mergeMode}
-                      onChange={(e) =>
-                        setMergeMode(e.target.value as 'append' | 'replace_pdf')
-                      }
-                      className="h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setParsedMeetings([]);
+                        setWarnings([]);
+                        setFilteredOutCount(0);
+                        setErrorMsg(null);
+                      }}
+                      className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <option value="replace_pdf">
-                        Reemplazar importaciones PDF previas de esas fechas
-                      </option>
-                      <option value="append">Sumar a asignaciones existentes</option>
-                    </select>
+                      <Upload className="w-3.5 h-3.5" />
+                      Cargar otro PDF
+                    </button>
 
                     <button
                       type="button"
