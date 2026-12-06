@@ -23,6 +23,7 @@ const SettingsModule = lazy(() =>
 const StatsHistoryModule = lazy(() =>
   import('./components/StatsHistoryModule').then((m) => ({ default: m.StatsHistoryModule }))
 );
+import { fetchFastPublicPeople } from './lib/fastPeopleFetch';
 import {
   fetchPublicPeopleOnce,
   seedDefaultMicrofonistas,
@@ -190,13 +191,37 @@ function MainApp() {
 
   useEffect(() => {
     let cancelled = false;
-    let secondaryStarted = false;
+    let streamsStarted = false;
+    let unsubPublic: (() => void) | null = null;
     let unsubSnapshots: (() => void) | null = null;
     let unsubMicrofonistas: (() => void) | null = null;
 
-    const startSecondarySubscriptions = () => {
-      if (cancelled || secondaryStarted) return;
-      secondaryStarted = true;
+    const startRemainingStreams = () => {
+      if (cancelled || streamsStarted) return;
+      streamsStarted = true;
+
+      unsubPublic = subscribePublicCollections({
+        onSettings: (s) => {
+          setSettings(s);
+        },
+        onTasks: (t) => {
+          setTasks(t);
+        },
+        onPeople: (p) => {
+          setPeople(p);
+          setPeopleLoaded(true);
+        },
+        onExceptions: (ex) => {
+          setExceptions(ex);
+        },
+        onMeetings: (m) => {
+          setMeetings(m);
+          setMeetingsLoaded(true);
+          setDataLoaded(true);
+        },
+        onError: (err) => setFatalError(err),
+      });
+
       unsubSnapshots = subscribeScheduleSnapshots(
         (list) => {
           setSnapshots(list);
@@ -205,6 +230,7 @@ function MainApp() {
         },
         (err) => setFatalError(err)
       );
+
       unsubMicrofonistas = subscribeMicrofonistas(
         (list) => {
           setMicrofonistas(list);
@@ -214,50 +240,50 @@ function MainApp() {
       );
     };
 
-    // Prioritize tiny `people` query first so first-time users see the member selector immediately
-    fetchPublicPeopleOnce().then((list) => {
+    // If we already have cached team members from localStorage, start live sync immediately
+    if (initialCache && initialCache.people.length > 0) {
+      startRemainingStreams();
+      return () => {
+        cancelled = true;
+        if (unsubPublic) unsubPublic();
+        if (unsubSnapshots) unsubSnapshots();
+        if (unsubMicrofonistas) unsubMicrofonistas();
+      };
+    }
+
+    // Otherwise load ONLY the team (`people`) first via ultra-fast REST prefetch,
+    // then immediately start all remaining schedule & config streams in parallel.
+    fetchFastPublicPeople().then((fastList) => {
       if (cancelled) return;
-      if (list.length > 0) {
-        setPeople((prev) => (prev.length > 0 ? prev : list));
-      }
-      setPeopleLoaded(true);
-      startSecondarySubscriptions();
-    });
-
-    const unsub = subscribePublicCollections({
-      onSettings: (s) => {
-        setSettings(s);
-      },
-      onTasks: (t) => {
-        setTasks(t);
-      },
-      onPeople: (p) => {
-        setPeople(p);
+      if (fastList.length > 0) {
+        setPeople((prev) => (prev.length > 0 ? prev : fastList));
         setPeopleLoaded(true);
-        startSecondarySubscriptions();
-      },
-      onExceptions: (ex) => {
-        setExceptions(ex);
-      },
-      onMeetings: (m) => {
-        setMeetings(m);
-        setMeetingsLoaded(true);
-        setDataLoaded(true);
-      },
-      onError: (err) => setFatalError(err),
+        startRemainingStreams();
+        return;
+      }
+
+      // Fallback to Firestore SDK query if REST returned empty/failed
+      fetchPublicPeopleOnce().then((sdkList) => {
+        if (cancelled) return;
+        if (sdkList.length > 0) {
+          setPeople((prev) => (prev.length > 0 ? prev : sdkList));
+        }
+        setPeopleLoaded(true);
+        startRemainingStreams();
+      });
     });
 
-    // Guarantee secondary subscriptions start in parallel even if `people` is slow on mobile
-    const parallelTimer = window.setTimeout(startSecondarySubscriptions, 300);
+    // Safety fallback so remaining data still starts loading even on slow/offline start
+    const fallbackTimer = window.setTimeout(startRemainingStreams, 600);
 
     return () => {
       cancelled = true;
-      window.clearTimeout(parallelTimer);
-      unsub();
+      window.clearTimeout(fallbackTimer);
+      if (unsubPublic) unsubPublic();
       if (unsubSnapshots) unsubSnapshots();
       if (unsubMicrofonistas) unsubMicrofonistas();
     };
-  }, []);
+  }, [initialCache]);
 
   useEffect(() => {
     if (!dataLoaded || typeof window === 'undefined') return;

@@ -96,4 +96,8 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-testConnection();
+if (typeof window !== 'undefined') {
+  window.setTimeout(() => {
+    void testConnection();
+  }, 800);
+}

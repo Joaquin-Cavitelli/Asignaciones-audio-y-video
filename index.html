@@ -18,12 +18,33 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      try {
+        if (!localStorage.getItem('asignaciones_av_public_cache_v1')) {
+          window.__AV_FAST_PEOPLE_PROMISE__ = fetch(
+            'https://firestore.googleapis.com/v1/projects/zesty-gearbox-hg33w/databases/ai-studio-33607317-03d5-487f-96ac-d8e51a2182ec/documents:runQuery?key=AIzaSyBvvj0yP0R7QQydHmwek_Mho4P-vL9cXxc',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                structuredQuery: {
+                  select: { fields: [{ fieldPath: 'name' }, { fieldPath: 'color' }, { fieldPath: 'active' }] },
+                  from: [{ collectionId: 'people' }],
+                  where: { fieldFilter: { field: { fieldPath: 'isPublic' }, op: 'EQUAL', value: { booleanValue: true } } }
+                }
+              })
+            }
+          ).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-slate-900 selection:text-white">
     <div id="root"></div>
