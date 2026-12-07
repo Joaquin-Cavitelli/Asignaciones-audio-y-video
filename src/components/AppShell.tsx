@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { OfflineIndicator } from './OfflineIndicator';
-import { PWAInstallButton } from './PWAInstallButton';
 
 export type NavTab =
   | 'schedule'
@@ -162,7 +161,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <PWAInstallButton compact />
             {user ? (
               <button
                 type="button"
@@ -201,7 +199,6 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <PWAInstallButton compact />
             {!isAdmin && (
               <button
                 type="button"
@@ -221,11 +218,6 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
-          {!isAdmin && (
-            <div className="lg:hidden">
-              <PWAInstallButton bannerMode />
-            </div>
-          )}
           {children}
         </main>
       </div>
@@ -327,8 +319,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               {!isAdmin && <span className="text-xs text-slate-400">Admin</span>}
             </button>
 
-            <div className="pt-2 border-t border-slate-100 space-y-2.5">
-              <PWAInstallButton fullWidth />
+            <div className="pt-2 border-t border-slate-100">
               {user ? (
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">

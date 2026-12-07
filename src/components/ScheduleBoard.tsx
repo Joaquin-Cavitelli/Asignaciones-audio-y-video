@@ -37,6 +37,7 @@ import {
   saveManualScheduleSnapshot,
   saveSingleMeeting,
 } from '../lib/firestoreService';
+import { useCurrentIsoDate } from '../hooks/useCurrentIsoDate';
 import { exportScheduleAsPng } from '../lib/scheduleImageExport';
 import { isScheduleBoardMeeting } from '../lib/scheduler';
 import type {
@@ -201,7 +202,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     Array<{ id: string; date: string; personId: string; personName: string; assignmentType: string }>
   >([]);
 
-  const todayIso = getTodayIso();
+  const todayIso = useCurrentIsoDate();
   const todayLongLabel = useMemo(() => formatLongDateEs(todayIso), [todayIso]);
 
   const activeTasks = useMemo(
