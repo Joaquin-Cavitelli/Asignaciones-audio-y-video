@@ -203,6 +203,8 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
 
   // Calendar export modal (Admin only)
   const [calendarModalOpen, setCalendarModalOpen] = useState(false);
+  const [calendarSourceSnapshot, setCalendarSourceSnapshot] =
+    useState<ScheduleSnapshot | null>(null);
   const [calendarTargetKey, setCalendarTargetKey] = useState('');
   const [calendarIncludePast, setCalendarIncludePast] = useState(false);
 
@@ -502,7 +504,22 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     return { tech, extra, upcomingTotal };
   }, [isPersonalActive, activeFocus, filteredMeetings, displayedTasks, effectivePeopleById, todayIso]);
 
-  const matchesMemberFocus = (
+  const calendarPeopleLookup = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; color: string; aliases?: string[] }>();
+    for (const [id, person] of effectivePeopleById.entries()) {
+      map.set(id, person);
+    }
+    if (calendarSourceSnapshot) {
+      for (const p of calendarSourceSnapshot.peopleSnapshot || []) {
+        if (p.id && !map.has(p.id)) {
+          map.set(p.id, { id: p.id, name: p.name, color: p.color });
+        }
+      }
+    }
+    return map;
+  }, [effectivePeopleById, calendarSourceSnapshot]);
+
+  const matchesCalendarMember = (
     focus: { personId: string | null; name: string },
     personId?: string | null,
     personName?: string | null
@@ -517,7 +534,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     if (!focusNorm || !targetNorm) return false;
     if (focusNorm === targetNorm) return true;
     if (validFocusId) {
-      const p = effectivePeopleById.get(focus.personId!);
+      const p = calendarPeopleLookup.get(focus.personId!);
       if (p?.aliases?.some((a) => a.trim().toLowerCase() === targetNorm)) {
         return true;
       }
@@ -525,25 +542,109 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     return false;
   };
 
+  const calendarSelectablePeople = useMemo(() => {
+    if (!calendarSourceSnapshot) return personalSelectablePeople;
+    const map = new Map<string, { key: string; personId: string | null; name: string; color?: string }>();
+    for (const p of people) {
+      if (p.active) {
+        map.set(`id:${p.id}`, {
+          key: `id:${p.id}`,
+          personId: p.id,
+          name: p.name,
+          color: p.color,
+        });
+      }
+    }
+    for (const p of calendarSourceSnapshot.peopleSnapshot || []) {
+      if (p.id && !map.has(`id:${p.id}`)) {
+        map.set(`id:${p.id}`, {
+          key: `id:${p.id}`,
+          personId: p.id,
+          name: p.name,
+          color: p.color,
+        });
+      }
+    }
+    for (const m of calendarSourceSnapshot.meetings || []) {
+      for (const a of m.assignments || []) {
+        if (a.personId && !map.has(`id:${a.personId}`)) {
+          const resolved = calendarPeopleLookup.get(a.personId);
+          if (resolved) {
+            map.set(`id:${resolved.id}`, {
+              key: `id:${resolved.id}`,
+              personId: resolved.id,
+              name: resolved.name,
+              color: resolved.color,
+            });
+          }
+        }
+      }
+      for (const add of m.additionalAssignments || []) {
+        if (add.personId && add.personId !== 'unmatched' && map.has(`id:${add.personId}`)) {
+          continue;
+        }
+        const norm = add.personName.trim().toLowerCase();
+        if (!norm) continue;
+        const alreadyKnown = Array.from(map.values()).some(
+          (entry) => entry.name.trim().toLowerCase() === norm
+        );
+        if (!alreadyKnown) {
+          map.set(`name:${norm}`, {
+            key: `name:${norm}`,
+            personId: null,
+            name: add.personName.trim(),
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [calendarSourceSnapshot, personalSelectablePeople, people, calendarPeopleLookup]);
+
   const getCalendarEventsForMember = (
     member: { personId: string | null; name: string },
-    includePast: boolean
+    includePast: boolean,
+    snapshotOverride?: ScheduleSnapshot | null
   ): MemberCalendarEvent[] => {
-    const sorted = [...boardMeetings].sort((a, b) => a.date.localeCompare(b.date));
+    const sourceSnap =
+      snapshotOverride !== undefined ? snapshotOverride : calendarSourceSnapshot;
+    const rawMeetings = sourceSnap
+      ? (sourceSnap.meetings || []).map((m) => ({
+          date: m.date,
+          title: m.title,
+          assignments: m.assignments || [],
+          additionalAssignments: m.additionalAssignments || [],
+        }))
+      : boardMeetings;
+    const sourceTasks =
+      sourceSnap && sourceSnap.tasksSnapshot.length > 0
+        ? [...sourceSnap.tasksSnapshot].sort((a, b) => a.order - b.order)
+        : activeTasks;
+
+    const sourcePeopleLookup = new Map<string, { id: string; name: string; color: string }>();
+    for (const p of people) {
+      sourcePeopleLookup.set(p.id, { id: p.id, name: p.name, color: p.color });
+    }
+    if (sourceSnap) {
+      for (const p of sourceSnap.peopleSnapshot || []) {
+        sourcePeopleLookup.set(p.id, { id: p.id, name: p.name, color: p.color });
+      }
+    }
+
+    const sorted = [...rawMeetings].sort((a, b) => a.date.localeCompare(b.date));
     const events: MemberCalendarEvent[] = [];
     for (const m of sorted) {
       if (!includePast && m.date < todayIso) continue;
       const techRoles: string[] = [];
-      for (const task of activeTasks) {
+      for (const task of sourceTasks) {
         const assignment = m.assignments.find((a) => a.taskId === task.id);
-        const p = assignment?.personId ? effectivePeopleById.get(assignment.personId) : null;
-        if (p && matchesMemberFocus(member, p.id, p.name)) {
+        const p = assignment?.personId ? sourcePeopleLookup.get(assignment.personId) : null;
+        if (p && matchesCalendarMember(member, p.id, p.name)) {
           techRoles.push(task.name);
         }
       }
       const extraRoles: string[] = [];
       for (const add of m.additionalAssignments) {
-        if (matchesMemberFocus(member, add.personId, add.personName)) {
+        if (matchesCalendarMember(member, add.personId, add.personName)) {
           extraRoles.push(add.assignmentType);
         }
       }
@@ -561,11 +662,20 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
 
   const adminCalendarOptions = useMemo(() => {
     if (!isAdmin) return [];
-    return personalSelectablePeople.map((person) => {
+    return calendarSelectablePeople.map((person) => {
       const events = getCalendarEventsForMember(person, calendarIncludePast);
       return { ...person, events };
     });
-  }, [isAdmin, personalSelectablePeople, boardMeetings, activeTasks, effectivePeopleById, todayIso, calendarIncludePast]);
+  }, [
+    isAdmin,
+    calendarSelectablePeople,
+    calendarSourceSnapshot,
+    boardMeetings,
+    activeTasks,
+    calendarPeopleLookup,
+    todayIso,
+    calendarIncludePast,
+  ]);
 
   const selectedCalendarMember = useMemo(() => {
     if (!isAdmin || adminCalendarOptions.length === 0) return null;
@@ -576,20 +686,51 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     );
   }, [isAdmin, adminCalendarOptions, calendarTargetKey]);
 
-  const openAdminCalendarModal = () => {
+  const openAdminCalendarModal = (snap: ScheduleSnapshot | null = null) => {
     if (!isAdmin) return;
-    if (personalFocus) {
+    setCalendarSourceSnapshot(snap);
+    const hasUpcomingInSource = snap
+      ? (snap.meetings || []).some((m) => m.date >= todayIso)
+      : boardMeetings.some((m) => m.date >= todayIso);
+    const defaultIncludePast = !hasUpcomingInSource;
+
+    const candidatePeople = (() => {
+      if (!snap) return personalSelectablePeople;
+      const map = new Map<string, { key: string; personId: string | null; name: string; color?: string }>();
+      for (const p of snap.peopleSnapshot || []) {
+        map.set(`id:${p.id}`, { key: `id:${p.id}`, personId: p.id, name: p.name, color: p.color });
+      }
+      for (const p of people) {
+        if (!map.has(`id:${p.id}`)) {
+          map.set(`id:${p.id}`, { key: `id:${p.id}`, personId: p.id, name: p.name, color: p.color });
+        }
+      }
+      for (const m of snap.meetings || []) {
+        for (const add of m.additionalAssignments || []) {
+          if (add.personId && add.personId !== 'unmatched' && map.has(`id:${add.personId}`)) continue;
+          const norm = add.personName.trim().toLowerCase();
+          if (!norm) continue;
+          const exists = Array.from(map.values()).some((e) => e.name.trim().toLowerCase() === norm);
+          if (!exists) {
+            map.set(`name:${norm}`, { key: `name:${norm}`, personId: null, name: add.personName.trim() });
+          }
+        }
+      }
+      return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    })();
+
+    if (personalFocus && !snap) {
       const key = personalFocus.personId
         ? `id:${personalFocus.personId}`
         : `name:${personalFocus.name.trim().toLowerCase()}`;
       setCalendarTargetKey(key);
     } else {
-      const firstWithEvents = personalSelectablePeople.find(
-        (p) => getCalendarEventsForMember(p, false).length > 0
+      const firstWithEvents = candidatePeople.find(
+        (p) => getCalendarEventsForMember(p, defaultIncludePast, snap).length > 0
       );
-      setCalendarTargetKey(firstWithEvents?.key || personalSelectablePeople[0]?.key || '');
+      setCalendarTargetKey(firstWithEvents?.key || candidatePeople[0]?.key || '');
     }
-    setCalendarIncludePast(false);
+    setCalendarIncludePast(defaultIncludePast);
     setCalendarModalOpen(true);
   };
 
@@ -1325,38 +1466,38 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                     for (const p of snap.peopleSnapshot) snapPeopleMap.set(p.id, p);
 
                     return (
-                      <div
+                      <article
                         key={snap.id}
-                        className="border border-slate-200 rounded-2xl overflow-hidden bg-white"
+                        className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs transition-colors hover:border-slate-300"
                       >
-                        <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="min-w-0">
+                        {/* Card Header: Title, Metadata & Visibility / Delete */}
+                        <div className="p-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-sm font-bold text-slate-900 truncate">
+                              <h4 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight truncate">
                                 {snap.label}
                               </h4>
-                              <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-                                · {snap.meetingCount} {snap.meetingCount === 1 ? 'reunión' : 'reuniones'}
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-semibold text-slate-600 tabular-nums shrink-0">
+                                {snap.meetingCount}{' '}
+                                {snap.meetingCount === 1 ? 'reunión' : 'reuniones'}
                               </span>
                             </div>
-                            <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                              <span>
+                            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                              <span className="font-medium text-slate-700">
                                 {formatDayMonthEs(snap.dateFrom)} – {formatDayMonthEs(snap.dateTo)}
                               </span>
                               <span>·</span>
-                              <span className="inline-flex items-center gap-1 text-slate-600 font-medium">
-                                <Lock className="w-3 h-3" />
+                              <span className="inline-flex items-center gap-1">
+                                <Lock className="w-3 h-3 text-slate-400" />
                                 Solo lectura
                               </span>
-                              <span>·</span>
-                              <span>Cuenta en estadísticas</span>
                               <span>·</span>
                               <span>{formatSnapshotTimestampEs(snap.createdAt)}</span>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {isAdmin && (
+                          {isAdmin && (
+                            <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                               <button
                                 type="button"
                                 role="switch"
@@ -1368,9 +1509,9 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                                     ? 'Visible para integrantes. Toca para ocultar a quienes no son administradores.'
                                     : 'Solo admin. Toca para hacerlo visible a quienes no son administradores.'
                                 }
-                                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
                                   snap.isPublic
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80'
+                                    ? 'border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/70'
                                     : 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70'
                                 }`}
                               >
@@ -1394,24 +1535,61 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                                   </>
                                 )}
                               </button>
-                            )}
 
+                              {confirmDeleteSnapId === snap.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={historyActionBusy}
+                                    onClick={() => handleDeleteSnapshot(snap)}
+                                    className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Eliminar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSnapId(null)}
+                                    className="h-8 px-2 rounded-lg border border-slate-200 text-[11px] text-slate-600 cursor-pointer"
+                                  >
+                                    No
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSnapId(snap.id)}
+                                  aria-label="Eliminar del archivador"
+                                  title="Eliminar del archivador"
+                                  className="h-8 w-8 rounded-lg border border-transparent text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 flex items-center justify-center cursor-pointer transition-colors"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Clean Footer Action Bar */}
+                        <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div
+                            className={`grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-2'} sm:flex sm:flex-wrap items-center gap-1.5`}
+                          >
                             <button
                               type="button"
                               onClick={() =>
                                 setExpandedSnapshotId(isExpanded ? null : snap.id)
                               }
-                              className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                              className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100/70 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                             >
                               {isExpanded ? (
                                 <>
-                                  <ChevronUp className="w-3.5 h-3.5" />
-                                  Ocultar
+                                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Ocultar</span>
                                 </>
                               ) : (
                                 <>
-                                  <ChevronDown className="w-3.5 h-3.5" />
-                                  Ver detalle
+                                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Detalle</span>
                                 </>
                               )}
                             </button>
@@ -1420,63 +1598,43 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                               type="button"
                               disabled={exportingImage}
                               onClick={() => handleDownloadSnapshotImage(snap)}
-                              className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                              className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100/70 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
                             >
-                              <ImageDown className="w-3.5 h-3.5" />
-                              Imagen
+                              <ImageDown className="w-3.5 h-3.5 shrink-0" />
+                              <span>Imagen</span>
                             </button>
 
                             {isAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={historyActionBusy}
-                                  onClick={() => {
-                                    if (boardMeetings.length === 0) {
-                                      handleRestoreSnapshot(snap, false);
-                                    } else {
-                                      setReplaceOnRestore(true);
-                                      setRestoreConfirmSnap(snap);
-                                    }
-                                  }}
-                                  className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  Volver a traer
-                                </button>
-
-                                {confirmDeleteSnapId === snap.id ? (
-                                  <div className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={historyActionBusy}
-                                      onClick={() => handleDeleteSnapshot(snap)}
-                                      className="h-9 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
-                                    >
-                                      Confirmar
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteSnapId(null)}
-                                      className="h-9 px-2 rounded-xl border border-slate-200 text-xs text-slate-600 cursor-pointer"
-                                    >
-                                      No
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteSnapId(snap.id)}
-                                    aria-label="Eliminar del archivador"
-                                    title="Eliminar del archivador"
-                                    className="h-9 w-9 rounded-xl border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </>
+                              <button
+                                type="button"
+                                disabled={snap.meetings.length === 0}
+                                onClick={() => openAdminCalendarModal(snap)}
+                                className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100/70 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                              >
+                                <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Calendario</span>
+                              </button>
                             )}
                           </div>
+
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={historyActionBusy}
+                              onClick={() => {
+                                if (boardMeetings.length === 0) {
+                                  handleRestoreSnapshot(snap, false);
+                                } else {
+                                  setReplaceOnRestore(true);
+                                  setRestoreConfirmSnap(snap);
+                                }
+                              }}
+                              className="h-9 w-full sm:w-auto px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Volver a traer
+                            </button>
+                          )}
                         </div>
 
                         {isExpanded && (
@@ -1551,7 +1709,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                             </table>
                           </div>
                         )}
-                      </div>
+                      </article>
                     );
                   })}
                 </div>
@@ -2113,7 +2271,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                 <button
                   type="button"
                   disabled={boardMeetings.length === 0 || personalSelectablePeople.length === 0}
-                  onClick={openAdminCalendarModal}
+                  onClick={() => openAdminCalendarModal(null)}
                   className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <CalendarPlus className="w-4 h-4" />
@@ -3325,7 +3483,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       {/* Admin Export Member Calendar Modal */}
       {calendarModalOpen && isAdmin && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setCalendarModalOpen(false)}
         >
           <div
@@ -3340,8 +3498,10 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                 <h3 className="text-base font-bold text-slate-900">
                   Guardar calendario
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Elige el integrante para descargar sus asignaciones técnicas y extras en formato de día completo.
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  {calendarSourceSnapshot
+                    ? `Desde archivador: ${calendarSourceSnapshot.label}`
+                    : 'Elige el integrante para descargar sus asignaciones técnicas y extras.'}
                 </p>
               </div>
               <button
