@@ -172,7 +172,6 @@ service cloud.firestore {
         && isIsoDate(data.dateTo)
         && data.meetingCount is int && data.meetingCount >= 1 && data.meetingCount <= 150
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120
-        && data.actorEmail == request.auth.token.email
         && data.tasksSnapshot is list && data.tasksSnapshot.size() <= 20
         && (data.tasksSnapshot.size() == 0 || (
           data.tasksSnapshot[0] is map
@@ -348,8 +347,14 @@ service cloud.firestore {
       allow create: if isValidId(snapshotId)
         && isAdmin()
         && isValidScheduleSnapshot(incoming())
+        && incoming().actorEmail == request.auth.token.email
         && incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isValidId(snapshotId)
+        && isAdmin()
+        && isValidScheduleSnapshot(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().actorEmail == existing().actorEmail
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isPublic']);
       allow delete: if isValidId(snapshotId) && isAdmin();
     }
 

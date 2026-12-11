@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Sparkles,
   Unlock,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -70,6 +71,10 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
   const [excludedDates, setExcludedDates] = useState<Set<string>>(new Set());
   const [draftSlots, setDraftSlots] = useState<GeneratedSlotResult[]>([]);
   const [inspectedSlot, setInspectedSlot] = useState<GeneratedSlotResult | null>(null);
+  const [editingSlotRef, setEditingSlotRef] = useState<{
+    date: string;
+    taskId: string;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -103,6 +108,14 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
 
   const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const meetingByDate = useMemo(() => new Map(meetings.map((m) => [m.date, m])), [meetings]);
+  const activeModalSlot = useMemo(() => {
+    if (!editingSlotRef) return null;
+    return (
+      draftSlots.find(
+        (s) => s.date === editingSlotRef.date && s.taskId === editingSlotRef.taskId
+      ) || null
+    );
+  }, [editingSlotRef, draftSlots]);
   const baselineSourceMeetings = historicalMeetings || meetings;
 
   const targetDateSetForBaseline = useMemo(() => {
@@ -532,11 +545,11 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => handleGenerate(true)}
-                className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] sm:h-10 w-full sm:w-auto justify-center px-3.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Regenerar no bloqueadas
@@ -545,7 +558,7 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
                 type="button"
                 disabled={saving}
                 onClick={handleConfirmSave}
-                className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] sm:h-10 w-full sm:w-auto justify-center px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer disabled:opacity-60"
               >
                 <Save className="w-3.5 h-3.5" />
                 {saving ? 'Guardando...' : 'Confirmar y guardar cronograma'}
@@ -553,8 +566,150 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
             </div>
           </div>
 
-          {/* Interactive Proposal Table */}
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          {/* Mobile Proposal Cards (< md) matching Cronograma Final */}
+          <div className="md:hidden space-y-3.5">
+            {draftDates.map((date) => {
+              const additionals = meetingByDate.get(date)?.additionalAssignments || [];
+              const dateSlots = draftSlots.filter((s) => s.date === date);
+              const gridColsClass =
+                selectedTasks.length === 1
+                  ? 'grid-cols-1'
+                  : selectedTasks.length === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-3';
+
+              const duplicatePeopleOnDate = new Set<string>();
+              const seenPeopleOnDate = new Set<string>();
+              for (const s of dateSlots) {
+                if (!s.personId) continue;
+                if (seenPeopleOnDate.has(s.personId)) duplicatePeopleOnDate.add(s.personId);
+                seenPeopleOnDate.add(s.personId);
+              }
+              const addOverlapPeopleOnDate = new Set<string>();
+              for (const s of dateSlots) {
+                if (s.personId && additionals.some((a) => a.personId === s.personId)) {
+                  addOverlapPeopleOnDate.add(s.personId);
+                }
+              }
+
+              return (
+                <article
+                  key={date}
+                  className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5 shadow-xs transition-all"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div className="text-base font-bold text-slate-900">
+                      {formatWeekdayEs(date)}{' '}
+                      <span className="text-slate-500 font-medium text-sm tabular-nums uppercase ml-1">
+                        · {formatDayMonthEs(date)}
+                      </span>
+                    </div>
+                    {date < today && (
+                      <span className="text-xs font-semibold text-amber-700 shrink-0">
+                        Ya pasó
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Technical Tasks Grid (matching ScheduleBoard) */}
+                  <div className={`grid ${gridColsClass} gap-2`}>
+                    {selectedTasks.map((task) => {
+                      const slot = dateSlots.find((s) => s.taskId === task.id);
+                      if (!slot) return null;
+                      const person = slot.personId ? peopleById.get(slot.personId) : null;
+                      const hasDuplicate = Boolean(
+                        slot.personId && duplicatePeopleOnDate.has(slot.personId)
+                      );
+                      const hasAddOverlap = Boolean(
+                        slot.personId && addOverlapPeopleOnDate.has(slot.personId)
+                      );
+
+                      return (
+                        <div key={task.id} className="space-y-1 min-w-0">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 text-center truncate">
+                            {task.name}
+                          </div>
+                          {person ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingSlotRef({ date, taskId: task.id })
+                              }
+                              style={{ backgroundColor: person.color }}
+                              className={`w-full min-h-[44px] px-2 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 text-center text-white shadow-xs cursor-pointer active:scale-[0.98] transition-transform ${
+                                hasDuplicate
+                                  ? 'ring-2 ring-rose-500 ring-offset-1'
+                                  : hasAddOverlap
+                                  ? 'ring-2 ring-amber-400 ring-offset-1'
+                                  : ''
+                              }`}
+                            >
+                              <span className="truncate">{person.name}</span>
+                              {slot.locked && (
+                                <Lock className="w-3 h-3 opacity-80 shrink-0" />
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingSlotRef({ date, taskId: task.id })
+                              }
+                              className="w-full min-h-[44px] px-2 py-2 rounded-xl border border-dashed border-amber-300 bg-amber-50 text-amber-800 text-[11px] font-semibold cursor-pointer active:scale-[0.98] transition-transform"
+                            >
+                              Sin asignar
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {(duplicatePeopleOnDate.size > 0 ||
+                    addOverlapPeopleOnDate.size > 0 ||
+                    dateSlots.some((s) => !s.personId)) && (
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-medium">
+                      {duplicatePeopleOnDate.size > 0 && (
+                        <span className="text-rose-600">Doble tarea ese día</span>
+                      )}
+                      {addOverlapPeopleOnDate.size > 0 && (
+                        <span className="text-amber-700">Con asignación adicional</span>
+                      )}
+                      {dateSlots.some((s) => !s.personId) && (
+                        <span className="text-rose-600">Falta asignar integrante</span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Additional Assignments */}
+                  {additionals.length > 0 && (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Asignaciones adicionales
+                      </div>
+                      <div className="space-y-1">
+                        {additionals.map((a) => (
+                          <div key={a.id} className="flex items-start gap-2 text-xs">
+                            <UserCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-slate-400" />
+                            <div>
+                              <span className="font-semibold text-slate-800">
+                                {a.personName}
+                              </span>
+                              <span className="text-slate-400 mx-1">:</span>
+                              <span className="text-slate-600">{a.assignmentType}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+
+          {/* Interactive Proposal Table (Desktop >= md) */}
+          <div className="hidden md:block bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
@@ -807,7 +962,209 @@ export const ScheduleGeneratorModule: React.FC<ScheduleGeneratorModuleProps> = (
         </div>
       )}
 
-      {/* Selection Reason & Candidates Modal */}
+      {/* Mobile Card Slot Edit & Reason Modal */}
+      {activeModalSlot && (() => {
+        const slot = activeModalSlot;
+        const slotTask = tasks.find((t) => t.id === slot.taskId);
+        const slotPerson = slot.personId ? peopleById.get(slot.personId) : null;
+        const additionals = meetingByDate.get(slot.date)?.additionalAssignments || [];
+        const dateSlots = draftSlots.filter((s) => s.date === slot.date);
+        const hasDuplicateSameDay = Boolean(
+          slot.personId &&
+            dateSlots.filter((s) => s.personId === slot.personId).length > 1
+        );
+        const hasAddSameDay = Boolean(
+          slot.personId && additionals.some((a) => a.personId === slot.personId)
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setEditingSlotRef(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Editar asignación de propuesta"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-lg max-h-[90vh] bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900">
+                    {slotTask?.name || 'Asignación'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 capitalize">
+                    {formatFullDateEs(slot.date)}
+                    {slot.date < today && (
+                      <span className="text-amber-700 font-semibold"> · Ya pasó</span>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingSlotRef(null)}
+                  aria-label="Cerrar"
+                  className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Integrante asignado
+                  </label>
+                  <select
+                    aria-label={`${slotTask?.name || 'Tarea'} para ${formatFullDateEs(slot.date)}`}
+                    value={slot.personId || ''}
+                    onChange={(e) =>
+                      handleManualCellChange(
+                        slot.date,
+                        slot.taskId,
+                        e.target.value || null
+                      )
+                    }
+                    style={
+                      slotPerson
+                        ? { backgroundColor: slotPerson.color, color: '#ffffff' }
+                        : undefined
+                    }
+                    className={`min-h-[44px] w-full px-3 rounded-xl text-sm font-semibold border cursor-pointer ${
+                      slotPerson
+                        ? 'border-transparent shadow-xs'
+                        : 'border-dashed border-amber-300 bg-amber-50 text-amber-900'
+                    }`}
+                  >
+                    <option value="" className="text-slate-900 bg-white">
+                      -- Sin asignar --
+                    </option>
+                    {people.map((p) => {
+                      const addOnDay = additionals.some((a) => a.personId === p.id);
+                      const unavail = p.unavailableDates.includes(slot.date);
+                      return (
+                        <option
+                          key={p.id}
+                          value={p.id}
+                          className="text-slate-900 bg-white"
+                        >
+                          {p.name}
+                          {addOnDay ? ' (Tiene asignación)' : ''}
+                          {unavail ? ' (No disp.)' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                {(hasDuplicateSameDay || hasAddSameDay || !slot.personId) && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium space-y-0.5">
+                    {hasDuplicateSameDay && (
+                      <div className="text-rose-700">Doble tarea ese día</div>
+                    )}
+                    {hasAddSameDay && (
+                      <div className="text-amber-800">Con asignación adicional ese día</div>
+                    )}
+                    {!slot.personId && (
+                      <div className="text-rose-700">Sin candidato disponible</div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleLock(slot.date, slot.taskId)}
+                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      slot.locked
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {slot.locked ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        Desbloquear
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        Bloquear
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRegenerateCell(slot.date, slot.taskId)}
+                    className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Regenerar
+                  </button>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <Info className="w-3.5 h-3.5 text-slate-500" />
+                    Motivo de selección
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{slot.reason}</p>
+                </div>
+
+                {slot.candidates.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Candidatos evaluados (menor puntaje = prioridad)
+                    </div>
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                      {slot.candidates.map((c, idx) => (
+                        <div
+                          key={c.personId}
+                          className="p-3 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 flex items-center gap-2">
+                              <span className="tabular-nums text-slate-400">#{idx + 1}</span>
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                style={{ backgroundColor: c.color }}
+                              />
+                              <span className="truncate">{c.personName}</span>
+                            </div>
+                            <div className="text-slate-500 mt-0.5 tabular-nums">
+                              Total: {c.totalTechCount} · En esta tarea: {c.taskCount} ·{' '}
+                              {c.hasAdditionalAssignment
+                                ? `Con asignación (${c.additionalLabels.join(', ')})`
+                                : 'Libre ese día'}
+                            </div>
+                          </div>
+                          <span className="font-mono font-semibold text-slate-700 tabular-nums shrink-0">
+                            {c.score}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setEditingSlotRef(null)}
+                  className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Selection Reason & Candidates Modal (Desktop Table) */}
       {inspectedSlot && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"

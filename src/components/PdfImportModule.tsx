@@ -67,6 +67,25 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [filteredOutCount, setFilteredOutCount] = useState(0);
   const [parsedMeetings, setParsedMeetings] = useState<ParsedPdfMeeting[]>([]);
+  const [assignmentModal, setAssignmentModal] = useState<
+    | {
+        mode: 'edit';
+        meetingIdx: number;
+        assignId: string;
+        rawPersonName: string;
+        section?: string;
+        matchedPersonId: string;
+        assignmentType: string;
+        omitted: boolean;
+      }
+    | {
+        mode: 'add';
+        meetingIdx: number;
+        matchedPersonId: string;
+        assignmentType: string;
+      }
+    | null
+  >(null);
 
   // Manual entry queue state
   const [manualDate, setManualDate] = useState(getTodayIso());
@@ -232,6 +251,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       setParsedMeetings(result.meetings);
       setWarnings(result.warnings);
       setFilteredOutCount(result.filteredOutCount);
+      setAssignmentModal(null);
 
       if (result.meetings.length === 0) {
         setErrorMsg(
@@ -251,39 +271,128 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
     }
   };
 
+  const openEditAssignmentModal = (
+    meetingIdx: number,
+    assignment: ParsedPdfMeeting['additionalAssignments'][number]
+  ) => {
+    setAssignmentModal({
+      mode: 'edit',
+      meetingIdx,
+      assignId: assignment.id,
+      rawPersonName: assignment.rawPersonName,
+      section: assignment.section,
+      matchedPersonId: assignment.matchedPersonId || '',
+      assignmentType: assignment.assignmentType,
+      omitted: Boolean(assignment.omitted),
+    });
+  };
+
+  const openAddAssignmentModal = (meetingIdx: number) => {
+    setAssignmentModal({
+      mode: 'add',
+      meetingIdx,
+      matchedPersonId: people[0]?.id || '',
+      assignmentType: '',
+    });
+  };
+
+  const closeAssignmentModal = () => {
+    setAssignmentModal(null);
+  };
+
+  const handleSaveAssignmentModal = () => {
+    if (!assignmentModal) return;
+    if (assignmentModal.mode === 'edit') {
+      const nextPersonId = assignmentModal.matchedPersonId || null;
+      const nextType = assignmentModal.assignmentType.trim() || 'Asignación';
+      setParsedMeetings((prev) =>
+        prev.map((m, i) =>
+          i === assignmentModal.meetingIdx
+            ? {
+                ...m,
+                additionalAssignments: m.additionalAssignments.map((a) =>
+                  a.id === assignmentModal.assignId
+                    ? {
+                        ...a,
+                        matchedPersonId: nextPersonId,
+                        confidence: nextPersonId ? 'high' : 'low',
+                        assignmentType: nextType,
+                      }
+                    : a
+                ),
+              }
+            : m
+        )
+      );
+      closeAssignmentModal();
+      return;
+    }
+
+    const person = peopleById.get(assignmentModal.matchedPersonId);
+    const nextType = assignmentModal.assignmentType.trim();
+    if (!person || !nextType) return;
+
+    setParsedMeetings((prev) =>
+      prev.map((m, i) =>
+        i === assignmentModal.meetingIdx
+          ? {
+              ...m,
+              additionalAssignments: [
+                ...m.additionalAssignments,
+                {
+                  id: `manual-pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  rawPersonName: person.name,
+                  matchedPersonId: person.id,
+                  assignmentType: nextType,
+                  confidence: 'high',
+                  omitted: false,
+                },
+              ],
+            }
+          : m
+      )
+    );
+    closeAssignmentModal();
+  };
+
+  const handleToggleOmitInModal = () => {
+    if (!assignmentModal || assignmentModal.mode !== 'edit') return;
+    const nextOmitted = !assignmentModal.omitted;
+    setParsedMeetings((prev) =>
+      prev.map((m, i) =>
+        i === assignmentModal.meetingIdx
+          ? {
+              ...m,
+              additionalAssignments: m.additionalAssignments.map((a) =>
+                a.id === assignmentModal.assignId ? { ...a, omitted: nextOmitted } : a
+              ),
+            }
+          : m
+      )
+    );
+    closeAssignmentModal();
+  };
+
+  const handleDeleteInModal = () => {
+    if (!assignmentModal || assignmentModal.mode !== 'edit') return;
+    setParsedMeetings((prev) =>
+      prev.map((m, i) =>
+        i === assignmentModal.meetingIdx
+          ? {
+              ...m,
+              additionalAssignments: m.additionalAssignments.filter(
+                (a) => a.id !== assignmentModal.assignId
+              ),
+            }
+          : m
+      )
+    );
+    closeAssignmentModal();
+  };
+
   const updateMeetingDate = (meetingIdx: number, nextDate: string) => {
     setParsedMeetings((prev) =>
       prev.map((m, i) => (i === meetingIdx ? { ...m, date: nextDate } : m))
-    );
-  };
-
-  const updateMeetingKind = (meetingIdx: number, nextKind: 'midweek' | 'weekend') => {
-    setParsedMeetings((prev) =>
-      prev.map((m, i) => {
-        if (i !== meetingIdx) return m;
-        const snapped = /^\d{4}-\d{2}-\d{2}$/.test(m.date)
-          ? snapDateToMeetingDay(m.date, nextKind, habitualDays)
-          : m.date;
-        return { ...m, meetingKind: nextKind, date: snapped };
-      })
-    );
-  };
-
-  const updateAssignment = (
-    meetingIdx: number,
-    assignId: string,
-    patch: Partial<ParsedPdfMeeting['additionalAssignments'][number]>
-  ) => {
-    setParsedMeetings((prev) =>
-      prev.map((m, i) => {
-        if (i !== meetingIdx) return m;
-        return {
-          ...m,
-          additionalAssignments: m.additionalAssignments.map((a) =>
-            a.id === assignId ? { ...a, ...patch } : a
-          ),
-        };
-      })
     );
   };
 
@@ -395,6 +504,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       );
       setParsedMeetings([]);
       setSelectedFiles([]);
+      setAssignmentModal(null);
       setMode('manual');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error al guardar la importación.');
@@ -1066,7 +1176,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
           {/* Review Screen */}
           {parsedMeetings.length > 0 && (
             <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="text-lg font-bold tracking-tight text-slate-900">
@@ -1085,8 +1195,9 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                         setWarnings([]);
                         setFilteredOutCount(0);
                         setErrorMsg(null);
+                        setAssignmentModal(null);
                       }}
-                      className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      className="min-h-[44px] sm:h-10 w-full sm:w-auto px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Upload className="w-3.5 h-3.5" />
                       Cargar otro PDF
@@ -1096,7 +1207,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                       type="button"
                       disabled={unresolvedCount > 0 || invalidDateCount > 0 || saving}
                       onClick={handleApproveImport}
-                      className="h-10 px-5 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                      className="min-h-[44px] sm:h-10 w-full sm:w-auto px-5 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                     >
                       {saving ? (
                         <>
@@ -1113,8 +1224,8 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-4 mt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 text-xs tabular-nums">
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                <div className="pt-4 mt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-x-6 gap-y-3 text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                     <span className="text-slate-500">
                       Reuniones{' '}
                       <strong className="font-semibold text-slate-900 ml-1">
@@ -1150,7 +1261,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                     type="button"
                     disabled={prayerStats.total === 0}
                     onClick={handleToggleAllPrayers}
-                    className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    className={`min-h-[44px] sm:h-8 w-full sm:w-auto justify-center px-3 rounded-xl sm:rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                       prayerStats.total > 0 && prayerStats.active === 0
                         ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
                         : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200/70'
@@ -1187,202 +1298,322 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                 </div>
               )}
 
-              {parsedMeetings.map((pm, mIdx) => {
-                const activeCount = pm.additionalAssignments.filter((a) => !a.omitted).length;
-                const meetingUnresolvedCount = pm.additionalAssignments.filter(
-                  (a) => !a.omitted && !a.matchedPersonId
-                ).length;
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                {parsedMeetings.map((pm, mIdx) => {
+                  const activeCount = pm.additionalAssignments.filter((a) => !a.omitted).length;
+                  const meetingUnresolvedCount = pm.additionalAssignments.filter(
+                    (a) => !a.omitted && !a.matchedPersonId
+                  ).length;
+                  const hasValidDate = /^\d{4}-\d{2}-\d{2}$/.test(pm.date);
 
-                return (
-                  <div
-                    key={pm.id}
-                    className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
-                  >
-                    <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  return (
+                    <article
+                      key={pm.id}
+                      className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-slate-100">
+                        <div className="min-w-0">
                           <h3 className="text-base font-bold tracking-tight text-slate-900 capitalize">
-                            {pm.date ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
+                            {hasValidDate ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
                           </h3>
-                          <span className="text-xs font-medium text-slate-500 tabular-nums">
-                            · {activeCount}{' '}
-                            {activeCount === 1 ? 'asignación' : 'asignaciones'}
-                          </span>
-                          {meetingUnresolvedCount > 0 && (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 tabular-nums">
-                              · <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              {meetingUnresolvedCount} por vincular
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5 tabular-nums">
+                            <span>
+                              {pm.meetingKind === 'midweek'
+                                ? `Semana (${midweekLabel})`
+                                : `Fin de semana (${weekendLabel})`}
                             </span>
+                            <span>
+                              · {activeCount}{' '}
+                              {activeCount === 1 ? 'asignación' : 'asignaciones'}
+                            </span>
+                            {meetingUnresolvedCount > 0 && (
+                              <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                                · <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                {meetingUnresolvedCount} por vincular
+                              </span>
+                            )}
+                          </div>
+                          {!hasValidDate && (
+                            <div className="mt-2">
+                              <input
+                                aria-label="Definir fecha de reunión"
+                                type="date"
+                                value={pm.date}
+                                onChange={(e) => updateMeetingDate(mIdx, e.target.value)}
+                                className="min-h-[40px] px-2.5 rounded-xl border border-amber-300 bg-amber-50 text-xs font-semibold text-slate-800 tabular-nums"
+                              />
+                            </div>
                           )}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5 truncate">
-                          Detectado en PDF: &ldquo;{pm.rawDateLabel}&rdquo;
-                          {pm.meetingTitle ? ` · ${pm.meetingTitle}` : ''}
+
+                        <button
+                          type="button"
+                          onClick={() => openAddAssignmentModal(mIdx)}
+                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Agregar
+                        </button>
+                      </div>
+
+                      {pm.additionalAssignments.length === 0 ? (
+                        <div className="py-3 text-xs text-slate-400">
+                          Sin asignaciones registradas para esta fecha.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100 -my-1">
+                          {pm.additionalAssignments.map((a) => {
+                            const needsReview = !a.omitted && !a.matchedPersonId;
+                            const matchedPerson = a.matchedPersonId
+                              ? peopleById.get(a.matchedPersonId)
+                              : undefined;
+
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                onClick={() => openEditAssignmentModal(mIdx, a)}
+                                className={`w-full text-left py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-3 transition-colors hover:bg-slate-50 active:bg-slate-100 cursor-pointer group ${
+                                  a.omitted ? 'opacity-55' : ''
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1 text-sm">
+                                  {needsReview ? (
+                                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                                  ) : matchedPerson && !a.omitted ? (
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-xs shrink-0 mt-1.5"
+                                      style={{ backgroundColor: matchedPerson.color }}
+                                    />
+                                  ) : (
+                                    <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 shrink-0 mt-1.5" />
+                                  )}
+
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className={`break-words ${
+                                        a.omitted
+                                          ? 'line-through text-slate-500'
+                                          : 'text-slate-800'
+                                      }`}
+                                    >
+                                      <span className="font-semibold text-slate-900">
+                                        {matchedPerson && !a.omitted
+                                          ? matchedPerson.name
+                                          : a.rawPersonName}
+                                      </span>
+                                      <span className="text-slate-400 mx-1.5">:</span>
+                                      <span className="text-slate-700">
+                                        {a.assignmentType || 'Sin tipo'}
+                                      </span>
+                                    </div>
+
+                                    {(needsReview || a.omitted || a.section) && (
+                                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 mt-0.5">
+                                        {needsReview && (
+                                          <span className="font-semibold text-amber-700">
+                                            Revisar vínculo
+                                          </span>
+                                        )}
+                                        {a.omitted && (
+                                          <span className="font-medium text-slate-500">
+                                            Omitida
+                                          </span>
+                                        )}
+                                        {a.section && (
+                                          <span>
+                                            {needsReview || a.omitted
+                                              ? `· ${a.section}`
+                                              : a.section}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <Pencil className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-600 shrink-0 transition-colors" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+
+              {assignmentModal && (
+                <div
+                  className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                  onClick={closeAssignmentModal}
+                >
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={
+                      assignmentModal.mode === 'edit'
+                        ? 'Editar asignación'
+                        : 'Agregar asignación'
+                    }
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-md max-h-[90vh] bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
+                  >
+                    <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-bold text-slate-900">
+                          {assignmentModal.mode === 'edit'
+                            ? 'Editar asignación'
+                            : 'Agregar asignación'}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5 capitalize break-words">
+                          {parsedMeetings[assignmentModal.meetingIdx]?.date
+                            ? formatFullDateEs(
+                                parsedMeetings[assignmentModal.meetingIdx].date
+                              )
+                            : 'Reunión'}
+                          {assignmentModal.mode === 'edit' &&
+                            assignmentModal.rawPersonName &&
+                            ` · PDF: ${assignmentModal.rawPersonName}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={closeAssignmentModal}
+                        aria-label="Cerrar"
+                        className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="p-5 overflow-y-auto space-y-4">
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Integrante del equipo
+                        </label>
+                        <select
+                          aria-label="Integrante del equipo"
+                          value={assignmentModal.matchedPersonId}
+                          onChange={(e) =>
+                            setAssignmentModal((prev) =>
+                              prev ? { ...prev, matchedPersonId: e.target.value } : null
+                            )
+                          }
+                          className="min-h-[44px] w-full px-3 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer"
+                        >
+                          <option value="">-- Vincular integrante --</option>
+                          {people.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Asignación
+                        </label>
+                        <input
+                          aria-label="Tipo de asignación"
+                          type="text"
+                          list="extra-assignment-types"
+                          maxLength={120}
+                          value={assignmentModal.assignmentType}
+                          onChange={(e) =>
+                            setAssignmentModal((prev) =>
+                              prev ? { ...prev, assignmentType: e.target.value } : null
+                            )
+                          }
+                          placeholder="Ej: Lectura de Atalaya"
+                          className="min-h-[44px] w-full px-3 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors"
+                        />
+
+                        <div className="flex flex-wrap gap-1.5 mt-2.5">
+                          {extraTypeOptions.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                setAssignmentModal((prev) =>
+                                  prev ? { ...prev, assignmentType: preset } : null
+                                )
+                              }
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                                assignmentModal.assignmentType === preset
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                        <select
-                          aria-label="Tipo de reunión"
-                          value={pm.meetingKind}
-                          onChange={(e) =>
-                            updateMeetingKind(
-                              mIdx,
-                              e.target.value as 'midweek' | 'weekend'
-                            )
-                          }
-                          className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer"
-                        >
-                          <option value="midweek">Semana ({midweekLabel})</option>
-                          <option value="weekend">Fin de semana ({weekendLabel})</option>
-                        </select>
-                        <input
-                          aria-label="Fecha de reunión"
-                          type="date"
-                          value={pm.date}
-                          onChange={(e) => updateMeetingDate(mIdx, e.target.value)}
-                          className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="hidden lg:grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-center gap-3 px-5 py-2.5 bg-white border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <span>Lectura del PDF</span>
-                      <span>Integrante del equipo</span>
-                      <span>Asignación</span>
-                      <span className="w-[78px] text-right">Estado</span>
-                    </div>
-
-                    <div className="divide-y divide-slate-100">
-                      {pm.additionalAssignments.map((a) => {
-                        const needsReview = !a.omitted && !a.matchedPersonId;
-                        const matchedPerson = a.matchedPersonId
-                          ? peopleById.get(a.matchedPersonId)
-                          : undefined;
-
-                        return (
-                          <div
-                            key={a.id}
-                            className={`px-5 py-3.5 grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-start lg:items-center gap-3 transition-colors ${
-                              a.omitted
-                                ? 'bg-slate-50/70 opacity-60'
-                                : needsReview
-                                ? 'bg-amber-50/45'
-                                : 'hover:bg-slate-50/60'
+                      {assignmentModal.mode === 'edit' && (
+                        <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={handleToggleOmitInModal}
+                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                              assignmentModal.omitted
+                                ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                             }`}
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 min-w-0">
-                                {needsReview ? (
-                                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                ) : matchedPerson && !a.omitted ? (
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                    style={{ backgroundColor: matchedPerson.color }}
-                                  />
-                                ) : (
-                                  <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 shrink-0" />
-                                )}
-                                <span
-                                  className={`text-sm font-semibold truncate ${
-                                    a.omitted
-                                      ? 'line-through text-slate-500'
-                                      : 'text-slate-900'
-                                  }`}
-                                >
-                                  {a.rawPersonName}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs mt-0.5 pl-4.5">
-                                <span
-                                  className={`font-medium ${
-                                    needsReview
-                                      ? 'text-amber-700'
-                                      : a.omitted
-                                      ? 'text-slate-500'
-                                      : 'text-emerald-700'
-                                  }`}
-                                >
-                                  {a.omitted
-                                    ? 'Omitida'
-                                    : needsReview
-                                    ? 'Revisar vínculo'
-                                    : 'Confirmada'}
-                                </span>
-                                {a.section && (
-                                  <>
-                                    <span className="text-slate-300" aria-hidden="true">
-                                      ·
-                                    </span>
-                                    <span className="text-slate-500 truncate">
-                                      {a.section}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
+                            {assignmentModal.omitted ? (
+                              <>
+                                <Plus className="w-3.5 h-3.5" />
+                                Incluir
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                Omitir
+                              </>
+                            )}
+                          </button>
 
-                            <select
-                              aria-label={`Integrante para ${a.rawPersonName}`}
-                              disabled={a.omitted}
-                              value={a.matchedPersonId || ''}
-                              onChange={(e) =>
-                                updateAssignment(mIdx, a.id, {
-                                  matchedPersonId: e.target.value || null,
-                                  confidence: e.target.value ? 'high' : 'low',
-                                })
-                              }
-                              className={`h-9 w-full px-3 rounded-xl border text-xs font-medium focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-100 ${
-                                needsReview
-                                  ? 'border-amber-400 bg-white text-amber-950'
-                                  : 'border-slate-200 bg-white text-slate-800'
-                              }`}
-                            >
-                              <option value="">-- Vincular integrante --</option>
-                              {people.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))}
-                            </select>
+                          <button
+                            type="button"
+                            onClick={handleDeleteInModal}
+                            className="min-h-[44px] px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/80 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Eliminar
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
-                            <input
-                              aria-label={`Tipo de asignación para ${a.rawPersonName}`}
-                              type="text"
-                              list="extra-assignment-types"
-                              disabled={a.omitted}
-                              value={a.assignmentType}
-                              onChange={(e) =>
-                                updateAssignment(mIdx, a.id, {
-                                  assignmentType: e.target.value,
-                                })
-                              }
-                              placeholder="Tipo de asignación"
-                              className="h-9 w-full px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors disabled:cursor-not-allowed disabled:bg-slate-100"
-                            />
-
-                            <div className="flex items-center justify-end lg:w-[78px] shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateAssignment(mIdx, a.id, { omitted: !a.omitted })
-                                }
-                                className={`h-9 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                                  a.omitted
-                                    ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50/60'
-                                }`}
-                              >
-                                {a.omitted ? 'Incluir' : 'Omitir'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
+                    <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={closeAssignmentModal}
+                        className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          assignmentModal.mode === 'add'
+                            ? !assignmentModal.matchedPersonId ||
+                              !assignmentModal.assignmentType.trim()
+                            : !assignmentModal.assignmentType.trim()
+                        }
+                        onClick={handleSaveAssignmentModal}
+                        className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        {assignmentModal.mode === 'edit' ? 'Guardar' : 'Agregar'}
+                      </button>
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              )}
             </div>
           )}
         </>

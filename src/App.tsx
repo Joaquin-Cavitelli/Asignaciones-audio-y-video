@@ -127,6 +127,7 @@ function MainApp() {
   );
   const [peopleLoaded, setPeopleLoaded] = useState(Boolean(initialCache && initialCache.people.length > 0));
   const [snapshotsLoaded, setSnapshotsLoaded] = useState(Boolean(initialCache && initialCache.snapshots.length > 0));
+  const [streamsReady, setStreamsReady] = useState(false);
   const [meetingsLoaded, setMeetingsLoaded] = useState(Boolean(initialCache && initialCache.meetings.length > 0));
   const [microfonistasLoaded, setMicrofonistasLoaded] = useState(false);
   const autoSeededMicrosRef = useRef(false);
@@ -193,12 +194,12 @@ function MainApp() {
     let cancelled = false;
     let streamsStarted = false;
     let unsubPublic: (() => void) | null = null;
-    let unsubSnapshots: (() => void) | null = null;
     let unsubMicrofonistas: (() => void) | null = null;
 
     const startRemainingStreams = () => {
       if (cancelled || streamsStarted) return;
       streamsStarted = true;
+      setStreamsReady(true);
 
       unsubPublic = subscribePublicCollections({
         onSettings: (s) => {
@@ -222,15 +223,6 @@ function MainApp() {
         onError: (err) => setFatalError(err),
       });
 
-      unsubSnapshots = subscribeScheduleSnapshots(
-        (list) => {
-          setSnapshots(list);
-          setSnapshotsLoaded(true);
-          setDataLoaded(true);
-        },
-        (err) => setFatalError(err)
-      );
-
       unsubMicrofonistas = subscribeMicrofonistas(
         (list) => {
           setMicrofonistas(list);
@@ -246,7 +238,6 @@ function MainApp() {
       return () => {
         cancelled = true;
         if (unsubPublic) unsubPublic();
-        if (unsubSnapshots) unsubSnapshots();
         if (unsubMicrofonistas) unsubMicrofonistas();
       };
     }
@@ -280,10 +271,25 @@ function MainApp() {
       cancelled = true;
       window.clearTimeout(fallbackTimer);
       if (unsubPublic) unsubPublic();
-      if (unsubSnapshots) unsubSnapshots();
       if (unsubMicrofonistas) unsubMicrofonistas();
     };
   }, [initialCache]);
+
+  const snapshotQueryIsAdmin = authReady && isAdmin;
+
+  useEffect(() => {
+    if (!streamsReady) return;
+    const unsubSnapshots = subscribeScheduleSnapshots(
+      snapshotQueryIsAdmin,
+      (list) => {
+        setSnapshots(list);
+        setSnapshotsLoaded(true);
+        setDataLoaded(true);
+      },
+      (err) => setFatalError(err)
+    );
+    return () => unsubSnapshots();
+  }, [streamsReady, snapshotQueryIsAdmin]);
 
   useEffect(() => {
     if (!dataLoaded || typeof window === 'undefined') return;
@@ -295,7 +301,7 @@ function MainApp() {
           people,
           exceptions,
           meetings,
-          snapshots,
+          snapshots: snapshots.filter((s) => s.isPublic),
           microfonistas,
         };
         window.localStorage.setItem(PUBLIC_CACHE_KEY, JSON.stringify(payload));

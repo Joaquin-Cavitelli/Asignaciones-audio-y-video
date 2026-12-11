@@ -919,11 +919,16 @@ function getTimestampMillis(ts: unknown): number {
 }
 
 export function subscribeScheduleSnapshots(
+  isAdmin: boolean,
   onSnapshots: (snapshots: ScheduleSnapshot[]) => void,
   onError: (error: Error) => void
 ): Unsubscribe {
+  const q = isAdmin
+    ? collection(db, 'scheduleSnapshots')
+    : query(collection(db, 'scheduleSnapshots'), where('isPublic', '==', true));
+
   return onSnapshot(
-    query(collection(db, 'scheduleSnapshots'), where('isPublic', '==', true)),
+    q,
     (snap) => {
       const list = snap.docs
         .map((d) => ({
@@ -955,6 +960,7 @@ function buildSnapshotDocument(params: {
   tasks: TaskDefinition[];
   people: TeamPerson[];
   actorEmail: string;
+  isPublic?: boolean;
 }) {
   const sortedMeetings = [...params.meetings]
     .filter((m) => /^\d{4}-\d{2}-\d{2}$/.test(m.date))
@@ -999,7 +1005,7 @@ function buildSnapshotDocument(params: {
     tasksSnapshot,
     peopleSnapshot,
     meetings: meetingsEntries,
-    isPublic: true,
+    isPublic: params.isPublic ?? true,
     createdAt: serverTimestamp(),
   };
 }
@@ -1010,6 +1016,7 @@ export async function saveManualScheduleSnapshot(params: {
   tasks: TaskDefinition[];
   people: TeamPerson[];
   actorEmail: string;
+  isPublic?: boolean;
 }): Promise<void> {
   if (params.meetings.length === 0) return;
   const snapshotId = sanitizeId(`snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
@@ -1038,6 +1045,7 @@ export async function clearCurrentSchedule(params: {
   people: TeamPerson[];
   archiveFirst: boolean;
   archiveLabel: string;
+  archivePublic?: boolean;
   mode: 'delete_all' | 'clear_tech_only';
   actorEmail: string;
 }): Promise<void> {
@@ -1054,6 +1062,7 @@ export async function clearCurrentSchedule(params: {
         tasks: params.tasks,
         people: params.people,
         actorEmail: params.actorEmail,
+        isPublic: params.archivePublic,
       });
       await setDoc(doc(db, 'scheduleSnapshots', snapshotId), docPayload);
     }
@@ -1203,6 +1212,27 @@ export async function restoreScheduleSnapshot(params: {
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'meetings (restore snapshot)');
+  }
+}
+
+export async function updateScheduleSnapshotVisibility(
+  snapshotId: string,
+  label: string,
+  isPublic: boolean,
+  actorEmail: string
+): Promise<void> {
+  const id = sanitizeId(snapshotId);
+  try {
+    await updateDoc(doc(db, 'scheduleSnapshots', id), {
+      isPublic,
+    });
+    await recordAuditLog(
+      'schedule_archive',
+      `${isPublic ? 'Archivo visible para integrantes' : 'Archivo oculto para integrantes'}: ${label}.`,
+      actorEmail
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `scheduleSnapshots/${id}`);
   }
 }
 

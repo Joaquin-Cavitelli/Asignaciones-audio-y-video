@@ -404,7 +404,7 @@
         },
         "isPublic": {
           "type": "boolean",
-          "description": "Whether snapshot history is viewable in schedule history."
+          "description": "Whether this archived schedule is visible to non-admin members."
         },
         "createdAt": {
           "type": "string",

@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   ImageDown,
   Info,
   Lock,
@@ -36,6 +38,7 @@ import {
   saveBatchMeetings,
   saveManualScheduleSnapshot,
   saveSingleMeeting,
+  updateScheduleSnapshotVisibility,
 } from '../lib/firestoreService';
 import { useCurrentIsoDate } from '../hooks/useCurrentIsoDate';
 import { exportScheduleAsPng } from '../lib/scheduleImageExport';
@@ -177,17 +180,20 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearMode, setClearMode] = useState<'delete_all' | 'clear_tech_only'>('delete_all');
   const [archiveBeforeClear, setArchiveBeforeClear] = useState(true);
+  const [archivePublic, setArchivePublic] = useState(true);
   const [archiveLabel, setArchiveLabel] = useState('');
 
   // Schedule archive drawer (Archivador) modal state
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedSnapshotId, setExpandedSnapshotId] = useState<string | null>(null);
   const [manualSnapLabel, setManualSnapLabel] = useState('');
+  const [manualSnapPublic, setManualSnapPublic] = useState(true);
   const [clearAfterArchive, setClearAfterArchive] = useState(false);
   const [confirmDeleteSnapId, setConfirmDeleteSnapId] = useState<string | null>(null);
   const [restoreConfirmSnap, setRestoreConfirmSnap] = useState<ScheduleSnapshot | null>(null);
   const [replaceOnRestore, setReplaceOnRestore] = useState(true);
   const [historyActionBusy, setHistoryActionBusy] = useState(false);
+  const [togglingSnapId, setTogglingSnapId] = useState<string | null>(null);
 
   // Additional assignment inline form inside edit modal
   const [addPersonId, setAddPersonId] = useState('');
@@ -236,10 +242,11 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     [meetings]
   );
 
-  // Non-admin viewer meetings: strictly sourced from archived snapshots, ordered with next upcoming (including today) first
+  // Non-admin viewer meetings: strictly sourced from archived snapshots marked visible, ordered with next upcoming (including today) first
   const archivedViewerMeetings = useMemo(() => {
     const byDate = new Map<string, MeetingRecord>();
     for (const snap of snapshots) {
+      if (!snap.isPublic) continue;
       for (const entry of snap.meetings || []) {
         if (!entry.date || byDate.has(entry.date)) continue;
         byDate.set(entry.date, {
@@ -546,6 +553,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   const openClearScheduleModal = () => {
     setArchiveLabel(buildDefaultRangeLabel());
     setArchiveBeforeClear(true);
+    setArchivePublic(true);
     setClearMode('delete_all');
     setErrorMsg(null);
     setClearModalOpen(true);
@@ -562,6 +570,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
         people,
         archiveFirst: archiveBeforeClear,
         archiveLabel: archiveLabel.trim() || buildDefaultRangeLabel(),
+        archivePublic,
         mode: clearMode,
         actorEmail,
       });
@@ -587,6 +596,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
           people,
           archiveFirst: true,
           archiveLabel: label,
+          archivePublic: manualSnapPublic,
           mode: 'delete_all',
           actorEmail,
         });
@@ -597,6 +607,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
           tasks,
           people,
           actorEmail,
+          isPublic: manualSnapPublic,
         });
       }
       setManualSnapLabel('');
@@ -605,6 +616,26 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar en el archivador.');
     } finally {
       setHistoryActionBusy(false);
+    }
+  };
+
+  const handleToggleSnapshotVisibility = async (snap: ScheduleSnapshot) => {
+    if (!isAdmin || togglingSnapId || historyActionBusy) return;
+    setTogglingSnapId(snap.id);
+    setErrorMsg(null);
+    try {
+      await updateScheduleSnapshotVisibility(
+        snap.id,
+        snap.label,
+        !snap.isPublic,
+        actorEmail
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo actualizar la visibilidad del archivo.'
+      );
+    } finally {
+      setTogglingSnapId(null);
     }
   };
 
@@ -1005,18 +1036,28 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
               </label>
 
               {archiveBeforeClear && (
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Nombre en el archivador
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Nombre en el archivador
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={archiveLabel}
+                      onChange={(e) => setArchiveLabel(e.target.value)}
+                      placeholder="Ej: Noviembre - Diciembre"
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={archivePublic}
+                      onChange={(e) => setArchivePublic(e.target.checked)}
+                    />
+                    Visible para integrantes (usuarios no administradores)
                   </label>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={archiveLabel}
-                    onChange={(e) => setArchiveLabel(e.target.value)}
-                    placeholder="Ej: Noviembre - Diciembre"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900"
-                  />
                 </div>
               )}
             </div>
@@ -1068,7 +1109,11 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                     Archivador de cronogramas
                   </h3>
                   <p className="text-xs text-slate-500 tabular-nums">
-                    {snapshots.length} {snapshots.length === 1 ? 'cronograma archivado' : 'cronogramas archivados'} · Solo lectura · Siguen contando en Estadísticas
+                    {snapshots.length} {snapshots.length === 1 ? 'cronograma archivado' : 'cronogramas archivados'}
+                    {isAdmin
+                      ? ` · ${snapshots.filter((s) => s.isPublic).length} visibles para integrantes`
+                      : ''}{' '}
+                    · Solo lectura · Siguen contando en Estadísticas
                   </p>
                 </div>
               </div>
@@ -1115,14 +1160,24 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                       {historyActionBusy ? 'Archivando...' : 'Archivar cronograma'}
                     </button>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={clearAfterArchive}
-                      onChange={(e) => setClearAfterArchive(e.target.checked)}
-                    />
-                    Limpiar el tablero actual después de archivar (las asignaciones seguirán contando en Estadísticas)
-                  </label>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-5">
+                    <label className="flex items-center gap-2 text-xs text-slate-700 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={manualSnapPublic}
+                        onChange={(e) => setManualSnapPublic(e.target.checked)}
+                      />
+                      Visible para integrantes (no administradores)
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearAfterArchive}
+                        onChange={(e) => setClearAfterArchive(e.target.checked)}
+                      />
+                      Limpiar el tablero actual después de archivar
+                    </label>
+                  </div>
                 </form>
               )}
 
@@ -1180,6 +1235,46 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={Boolean(snap.isPublic)}
+                                disabled={Boolean(togglingSnapId) || historyActionBusy}
+                                onClick={() => handleToggleSnapshotVisibility(snap)}
+                                title={
+                                  snap.isPublic
+                                    ? 'Visible para integrantes. Toca para ocultar a quienes no son administradores.'
+                                    : 'Solo admin. Toca para hacerlo visible a quienes no son administradores.'
+                                }
+                                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                                  snap.isPublic
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80'
+                                    : 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                                }`}
+                              >
+                                {snap.isPublic ? (
+                                  <>
+                                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {togglingSnapId === snap.id
+                                        ? 'Guardando...'
+                                        : 'Visible para integrantes'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {togglingSnapId === snap.id
+                                        ? 'Guardando...'
+                                        : 'Solo admin'}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() =>
@@ -1633,10 +1728,10 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-3">
             <CalendarPlus className="w-10 h-10 text-slate-400 mx-auto" />
             <h2 className="text-lg font-bold text-slate-900">
-              Aún no hay cronogramas archivados
+              No hay cronogramas disponibles
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Cuando el administrador archive un cronograma, podrás consultar aquí las próximas reuniones y el historial anterior.
+              Cuando el administrador habilite un cronograma archivado para el equipo, podrás consultar aquí las próximas reuniones y el historial anterior.
             </p>
             {viewerIdentity !== null && viewerSelectablePeople.length > 0 && (
               <div className="pt-1">
