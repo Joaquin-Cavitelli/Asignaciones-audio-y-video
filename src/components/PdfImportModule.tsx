@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Calendar,
   Check,
   CheckCircle2,
   EyeOff,
@@ -21,13 +22,16 @@ import {
   formatFullDateEs,
   getTodayIso,
   getWeekdayName,
+  parseIsoDate,
   snapDateToMeetingDay,
 } from '../lib/dateUtils';
 import {
+  clearAllSavedAdditionalAssignments,
   DEFAULT_EXTRA_ASSIGNMENT_TYPES,
   saveBatchMeetings,
   saveSingleMeeting,
 } from '../lib/firestoreService';
+import { isScheduleBoardMeeting } from '../lib/scheduler';
 import type {
   AdditionalAssignment,
   GeneralSettings,
@@ -67,6 +71,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [filteredOutCount, setFilteredOutCount] = useState(0);
   const [parsedMeetings, setParsedMeetings] = useState<ParsedPdfMeeting[]>([]);
+  const [editingDateIdx, setEditingDateIdx] = useState<number | null>(null);
   const [assignmentModal, setAssignmentModal] = useState<
     | {
         mode: 'edit';
@@ -97,6 +102,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
 
   // Saved extra assignments management (both PDF + Manual)
   const [savedSearch, setSavedSearch] = useState('');
+  const [confirmClearAllSaved, setConfirmClearAllSaved] = useState(false);
   const [editingSaved, setEditingSaved] = useState<{
     origDate: string;
     assignmentId: string;
@@ -132,6 +138,11 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const existingMeetingByDate = useMemo(
     () => new Map(meetings.map((m) => [m.date, m])),
+    [meetings]
+  );
+
+  const totalSavedExtrasCount = useMemo(
+    () => meetings.reduce((sum, m) => sum + m.additionalAssignments.length, 0),
     [meetings]
   );
 
@@ -251,6 +262,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       setParsedMeetings(result.meetings);
       setWarnings(result.warnings);
       setFilteredOutCount(result.filteredOutCount);
+      setEditingDateIdx(null);
       setAssignmentModal(null);
 
       if (result.meetings.length === 0) {
@@ -391,8 +403,20 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
   };
 
   const updateMeetingDate = (meetingIdx: number, nextDate: string) => {
+    const isValid = /^\d{4}-\d{2}-\d{2}$/.test(nextDate);
+    const day = isValid ? parseIsoDate(nextDate).getDay() : null;
     setParsedMeetings((prev) =>
-      prev.map((m, i) => (i === meetingIdx ? { ...m, date: nextDate } : m))
+      prev.map((m, i) =>
+        i === meetingIdx
+          ? {
+              ...m,
+              date: nextDate,
+              ...(day !== null
+                ? { meetingKind: day === 0 || day === 6 ? 'weekend' : 'midweek' }
+                : {}),
+            }
+          : m
+      )
     );
   };
 
@@ -504,6 +528,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
       );
       setParsedMeetings([]);
       setSelectedFiles([]);
+      setEditingDateIdx(null);
       setAssignmentModal(null);
       setMode('manual');
     } catch (err) {
@@ -738,6 +763,34 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
     }
   };
 
+  const handleClearAllSaved = async () => {
+    if (saving || totalSavedExtrasCount === 0) return;
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const removed = await clearAllSavedAdditionalAssignments({
+        meetings,
+        isBoardMeeting: isScheduleBoardMeeting,
+        actorEmail,
+      });
+      setEditingSaved(null);
+      setConfirmClearAllSaved(false);
+      setSavedSearch('');
+      setSuccessMsg(
+        `Se eliminaron todas las asignaciones extras guardadas (${removed}).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Error al borrar todas las asignaciones extras guardadas.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -953,17 +1006,65 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                   Incluye las importadas desde PDF y las cargadas manualmente. Edita o elimina cualquiera cuando sea necesario.
                 </p>
               </div>
-              <div className="relative min-w-[220px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={savedSearch}
-                  onChange={(e) => setSavedSearch(e.target.value)}
-                  placeholder="Filtrar por persona o fecha..."
-                  className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 text-xs"
-                />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+                <div className="relative min-w-[220px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={savedSearch}
+                    onChange={(e) => setSavedSearch(e.target.value)}
+                    placeholder="Filtrar por persona o fecha..."
+                    className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+                {totalSavedExtrasCount > 0 && !confirmClearAllSaved && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setConfirmClearAllSaved(true);
+                      setErrorMsg(null);
+                    }}
+                    className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Borrar todas
+                  </button>
+                )}
               </div>
             </div>
+
+            {confirmClearAllSaved && totalSavedExtrasCount > 0 && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-rose-900">
+                  <span className="font-semibold">
+                    ¿Borrar las {totalSavedExtrasCount} asignaciones extras guardadas?
+                  </span>{' '}
+                  <span className="text-rose-700">
+                    Se conservarán las asignaciones técnicas del cronograma.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmClearAllSaved(false)}
+                    className="h-9 px-3 rounded-lg border border-rose-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleClearAllSaved}
+                    className="h-9 px-3.5 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {saving ? 'Borrando...' : 'Sí, borrar todas'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {savedExtraItems.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
@@ -1195,6 +1296,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                         setWarnings([]);
                         setFilteredOutCount(0);
                         setErrorMsg(null);
+                        setEditingDateIdx(null);
                         setAssignmentModal(null);
                       }}
                       className="min-h-[44px] sm:h-10 w-full sm:w-auto px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -1298,7 +1400,7 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <div className="grid grid-cols-1 md:grid-cols-1 gap-4 items-start">
                 {parsedMeetings.map((pm, mIdx) => {
                   const activeCount = pm.additionalAssignments.filter((a) => !a.omitted).length;
                   const meetingUnresolvedCount = pm.additionalAssignments.filter(
@@ -1313,9 +1415,19 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                     >
                       <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-slate-100">
                         <div className="min-w-0">
-                          <h3 className="text-base font-bold tracking-tight text-slate-900 capitalize">
-                            {hasValidDate ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
-                          </h3>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingDateIdx((prev) => (prev === mIdx ? null : mIdx))
+                            }
+                            title="Cambiar fecha de la reunión"
+                            className="group inline-flex items-center gap-1.5 text-left rounded-lg -ml-1.5 px-1.5 py-0.5 hover:bg-slate-100 active:bg-slate-200/70 transition-colors cursor-pointer max-w-full"
+                          >
+                            <h3 className="text-base font-bold tracking-tight text-slate-900 capitalize truncate">
+                              {hasValidDate ? formatFullDateEs(pm.date) : 'Fecha sin confirmar'}
+                            </h3>
+                            <Calendar className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 transition-colors" />
+                          </button>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5 tabular-nums">
                             <span>
                               {pm.meetingKind === 'midweek'
@@ -1333,15 +1445,29 @@ export const PdfImportModule: React.FC<PdfImportModuleProps> = ({
                               </span>
                             )}
                           </div>
-                          {!hasValidDate && (
-                            <div className="mt-2">
+                          {(editingDateIdx === mIdx || !hasValidDate) && (
+                            <div className="mt-2 flex items-center gap-2">
                               <input
-                                aria-label="Definir fecha de reunión"
+                                aria-label="Cambiar fecha de reunión"
                                 type="date"
                                 value={pm.date}
                                 onChange={(e) => updateMeetingDate(mIdx, e.target.value)}
-                                className="min-h-[40px] px-2.5 rounded-xl border border-amber-300 bg-amber-50 text-xs font-semibold text-slate-800 tabular-nums"
+                                className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold text-slate-800 tabular-nums ${
+                                  hasValidDate
+                                    ? 'border-slate-300 bg-slate-50'
+                                    : 'border-amber-300 bg-amber-50'
+                                }`}
                               />
+                              {hasValidDate && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDateIdx(null)}
+                                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  Listo
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>

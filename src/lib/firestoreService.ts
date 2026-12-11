@@ -562,6 +562,64 @@ export async function saveBatchMeetings(
   }
 }
 
+export async function clearAllSavedAdditionalAssignments(params: {
+  meetings: MeetingRecord[];
+  isBoardMeeting: (meeting: MeetingRecord) => boolean;
+  actorEmail: string;
+}): Promise<number> {
+  const targets = params.meetings.filter((m) => m.additionalAssignments.length > 0);
+  if (targets.length === 0) return 0;
+
+  const totalRemoved = targets.reduce(
+    (sum, m) => sum + m.additionalAssignments.length,
+    0
+  );
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < targets.length; i += chunkSize) {
+      const chunk = targets.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+
+      for (const m of chunk) {
+        const ref = doc(db, 'meetings', sanitizeId(m.date));
+        if (params.isBoardMeeting(m)) {
+          batch.update(ref, {
+            additionalAssignments: [],
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(ref);
+        }
+      }
+
+      if (i === 0) {
+        const logId = sanitizeId(`log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+        batch.set(doc(db, 'auditLogs', logId), {
+          action: 'assignment_edit',
+          summary: clampStr(
+            `Todas las asignaciones extras guardadas fueron eliminadas (${totalRemoved} registro(s) en ${targets.length} fecha(s)).`,
+            240
+          ),
+          actorEmail: clampStr(params.actorEmail, 120),
+          affectedDates: targets
+            .map((m) => m.date)
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+            .slice(0, 100),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    }
+
+    return totalRemoved;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'meetings (clear additionalAssignments)');
+    return 0;
+  }
+}
+
 export async function upsertRegisteredUser(params: {
   uid: string;
   email: string;
