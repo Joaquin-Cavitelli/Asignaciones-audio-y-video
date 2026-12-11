@@ -201,6 +201,11 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   const [historyActionBusy, setHistoryActionBusy] = useState(false);
   const [togglingSnapId, setTogglingSnapId] = useState<string | null>(null);
 
+  // Calendar export modal (Admin only)
+  const [calendarModalOpen, setCalendarModalOpen] = useState(false);
+  const [calendarTargetKey, setCalendarTargetKey] = useState('');
+  const [calendarIncludePast, setCalendarIncludePast] = useState(false);
+
   // Additional assignment inline form inside edit modal
   const [addPersonId, setAddPersonId] = useState('');
   const [addType, setAddType] = useState('');
@@ -497,22 +502,48 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     return { tech, extra, upcomingTotal };
   }, [isPersonalActive, activeFocus, filteredMeetings, displayedTasks, effectivePeopleById, todayIso]);
 
-  const viewerCalendarEvents = useMemo<MemberCalendarEvent[]>(() => {
-    if (isAdmin || !resolvedViewerFocus) return [];
+  const matchesMemberFocus = (
+    focus: { personId: string | null; name: string },
+    personId?: string | null,
+    personName?: string | null
+  ): boolean => {
+    const validFocusId = Boolean(focus.personId && focus.personId !== 'unmatched');
+    const validTargetId = Boolean(personId && personId !== 'unmatched');
+    if (validFocusId && validTargetId) {
+      return personId === focus.personId;
+    }
+    const focusNorm = focus.name.trim().toLowerCase();
+    const targetNorm = (personName || '').trim().toLowerCase();
+    if (!focusNorm || !targetNorm) return false;
+    if (focusNorm === targetNorm) return true;
+    if (validFocusId) {
+      const p = effectivePeopleById.get(focus.personId!);
+      if (p?.aliases?.some((a) => a.trim().toLowerCase() === targetNorm)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const getCalendarEventsForMember = (
+    member: { personId: string | null; name: string },
+    includePast: boolean
+  ): MemberCalendarEvent[] => {
+    const sorted = [...boardMeetings].sort((a, b) => a.date.localeCompare(b.date));
     const events: MemberCalendarEvent[] = [];
-    for (const m of archivedViewerMeetings) {
-      if (m.date < todayIso) continue;
+    for (const m of sorted) {
+      if (!includePast && m.date < todayIso) continue;
       const techRoles: string[] = [];
-      for (const task of displayedTasks) {
+      for (const task of activeTasks) {
         const assignment = m.assignments.find((a) => a.taskId === task.id);
         const p = assignment?.personId ? effectivePeopleById.get(assignment.personId) : null;
-        if (p && matchesPersonalFocus(p.id, p.name)) {
+        if (p && matchesMemberFocus(member, p.id, p.name)) {
           techRoles.push(task.name);
         }
       }
       const extraRoles: string[] = [];
       for (const add of m.additionalAssignments) {
-        if (matchesPersonalFocus(add.personId, add.personName)) {
+        if (matchesMemberFocus(member, add.personId, add.personName)) {
           extraRoles.push(add.assignmentType);
         }
       }
@@ -526,19 +557,56 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
       }
     }
     return events;
-  }, [isAdmin, resolvedViewerFocus, archivedViewerMeetings, todayIso, displayedTasks, effectivePeopleById]);
+  };
 
-  const handleDownloadMemberCalendar = () => {
-    if (isAdmin || !resolvedViewerFocus || viewerCalendarEvents.length === 0) return;
+  const adminCalendarOptions = useMemo(() => {
+    if (!isAdmin) return [];
+    return personalSelectablePeople.map((person) => {
+      const events = getCalendarEventsForMember(person, calendarIncludePast);
+      return { ...person, events };
+    });
+  }, [isAdmin, personalSelectablePeople, boardMeetings, activeTasks, effectivePeopleById, todayIso, calendarIncludePast]);
+
+  const selectedCalendarMember = useMemo(() => {
+    if (!isAdmin || adminCalendarOptions.length === 0) return null;
+    return (
+      adminCalendarOptions.find((o) => o.key === calendarTargetKey) ||
+      adminCalendarOptions.find((o) => o.events.length > 0) ||
+      adminCalendarOptions[0]
+    );
+  }, [isAdmin, adminCalendarOptions, calendarTargetKey]);
+
+  const openAdminCalendarModal = () => {
+    if (!isAdmin) return;
+    if (personalFocus) {
+      const key = personalFocus.personId
+        ? `id:${personalFocus.personId}`
+        : `name:${personalFocus.name.trim().toLowerCase()}`;
+      setCalendarTargetKey(key);
+    } else {
+      const firstWithEvents = personalSelectablePeople.find(
+        (p) => getCalendarEventsForMember(p, false).length > 0
+      );
+      setCalendarTargetKey(firstWithEvents?.key || personalSelectablePeople[0]?.key || '');
+    }
+    setCalendarIncludePast(false);
+    setCalendarModalOpen(true);
+  };
+
+  const handleDownloadAdminMemberCalendar = () => {
+    if (!isAdmin || !selectedCalendarMember || selectedCalendarMember.events.length === 0) {
+      return;
+    }
     const { count } = downloadMemberCalendarIcs({
-      personName: resolvedViewerFocus.name,
+      personName: selectedCalendarMember.name,
       organizationName,
       meetingTime,
-      events: viewerCalendarEvents,
+      events: selectedCalendarMember.events,
     });
     if (count > 0) {
+      setCalendarModalOpen(false);
       setExportSuccess(
-        `Calendario listo (${count} ${count === 1 ? 'evento' : 'eventos'}). Abre el archivo descargado para guardarlo.`
+        `Calendario de ${selectedCalendarMember.name} descargado (${count} ${count === 1 ? 'evento' : 'eventos'}).`
       );
       setTimeout(() => setExportSuccess(null), 4500);
     }
@@ -2044,6 +2112,16 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
 
                 <button
                   type="button"
+                  disabled={boardMeetings.length === 0 || personalSelectablePeople.length === 0}
+                  onClick={openAdminCalendarModal}
+                  className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  Guardar calendario
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setHistoryOpen(true)}
                   className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -2186,24 +2264,6 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                 ))}
               </div>
             </div>
-
-            {viewerIdentity?.mode === 'person' && resolvedViewerFocus && (
-              <div className="flex items-center">
-                <button
-                  type="button"
-                  disabled={viewerCalendarEvents.length === 0}
-                  onClick={handleDownloadMemberCalendar}
-                  className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white text-slate-900 hover:bg-slate-50 active:scale-[0.99] text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-2xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <CalendarPlus className="w-4 h-4 text-slate-700 shrink-0" />
-                  <span>
-                    {viewerCalendarEvents.length > 0
-                      ? `Guardar en calendario (${viewerCalendarEvents.length})`
-                      : 'Sin próximas asignaciones para agendar'}
-                  </span>
-                </button>
-              </div>
-            )}
           </div>
         )}
 
@@ -3259,6 +3319,132 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Admin Export Member Calendar Modal */}
+      {calendarModalOpen && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setCalendarModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Guardar calendario por integrante"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900">
+                  Guardar calendario
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Elige el integrante para descargar sus asignaciones técnicas y extras en formato de día completo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalendarModalOpen(false)}
+                aria-label="Cerrar"
+                className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                  Integrante
+                </label>
+                <select
+                  aria-label="Elegir integrante para calendario"
+                  value={selectedCalendarMember?.key || ''}
+                  onChange={(e) => setCalendarTargetKey(e.target.value)}
+                  className="min-h-[44px] w-full px-3 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 cursor-pointer"
+                >
+                  {adminCalendarOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.name} ({opt.events.length}{' '}
+                      {opt.events.length === 1 ? 'fecha' : 'fechas'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={calendarIncludePast}
+                  onChange={(e) => setCalendarIncludePast(e.target.checked)}
+                />
+                Incluir fechas anteriores del cronograma
+              </label>
+
+              {selectedCalendarMember && (
+                <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
+                  <div className="px-3.5 py-2.5 border-b border-slate-200 bg-white flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-900 truncate">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: selectedCalendarMember.color || '#334155' }}
+                      />
+                      {selectedCalendarMember.name}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 tabular-nums shrink-0">
+                      {selectedCalendarMember.events.length}{' '}
+                      {selectedCalendarMember.events.length === 1 ? 'evento' : 'eventos'}
+                    </span>
+                  </div>
+
+                  {selectedCalendarMember.events.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500">
+                      No tiene asignaciones registradas en este rango.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto bg-white">
+                      {selectedCalendarMember.events.map((ev) => (
+                        <div
+                          key={ev.date}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <span className="font-semibold text-slate-800 shrink-0 tabular-nums">
+                            {formatFullDateEs(ev.date)}
+                          </span>
+                          <span className="text-slate-600 text-right truncate">
+                            {[...ev.techRoles, ...ev.extraRoles].join(' + ')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCalendarModalOpen(false)}
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !selectedCalendarMember || selectedCalendarMember.events.length === 0
+                }
+                onClick={handleDownloadAdminMemberCalendar}
+                className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <CalendarPlus className="w-4 h-4" />
+                Descargar calendario
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
