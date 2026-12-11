@@ -425,6 +425,7 @@ function MainApp() {
           people={people}
           tasks={tasks}
           organizationName={orgName}
+          meetingTime={settings?.meetingTime}
           extraAssignmentTypes={settings?.extraAssignmentTypes}
           isAdmin={isAdmin}
           authReady={authReady}

@@ -41,6 +41,10 @@ import {
   updateScheduleSnapshotVisibility,
 } from '../lib/firestoreService';
 import { useCurrentIsoDate } from '../hooks/useCurrentIsoDate';
+import {
+  downloadMemberCalendarIcs,
+  type MemberCalendarEvent,
+} from '../lib/calendarExport';
 import { exportScheduleAsPng } from '../lib/scheduleImageExport';
 import { isScheduleBoardMeeting } from '../lib/scheduler';
 import type {
@@ -100,6 +104,7 @@ interface ScheduleBoardProps {
   people: TeamPerson[];
   tasks: TaskDefinition[];
   organizationName: string;
+  meetingTime?: string;
   extraAssignmentTypes?: string[];
   isAdmin: boolean;
   authReady?: boolean;
@@ -136,6 +141,7 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
   people,
   tasks,
   organizationName,
+  meetingTime,
   extraAssignmentTypes,
   isAdmin,
   authReady = true,
@@ -490,6 +496,53 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
     }
     return { tech, extra, upcomingTotal };
   }, [isPersonalActive, activeFocus, filteredMeetings, displayedTasks, effectivePeopleById, todayIso]);
+
+  const viewerCalendarEvents = useMemo<MemberCalendarEvent[]>(() => {
+    if (isAdmin || !resolvedViewerFocus) return [];
+    const events: MemberCalendarEvent[] = [];
+    for (const m of archivedViewerMeetings) {
+      if (m.date < todayIso) continue;
+      const techRoles: string[] = [];
+      for (const task of displayedTasks) {
+        const assignment = m.assignments.find((a) => a.taskId === task.id);
+        const p = assignment?.personId ? effectivePeopleById.get(assignment.personId) : null;
+        if (p && matchesPersonalFocus(p.id, p.name)) {
+          techRoles.push(task.name);
+        }
+      }
+      const extraRoles: string[] = [];
+      for (const add of m.additionalAssignments) {
+        if (matchesPersonalFocus(add.personId, add.personName)) {
+          extraRoles.push(add.assignmentType);
+        }
+      }
+      if (techRoles.length > 0 || extraRoles.length > 0) {
+        events.push({
+          date: m.date,
+          meetingTitle: m.title || undefined,
+          techRoles,
+          extraRoles,
+        });
+      }
+    }
+    return events;
+  }, [isAdmin, resolvedViewerFocus, archivedViewerMeetings, todayIso, displayedTasks, effectivePeopleById]);
+
+  const handleDownloadMemberCalendar = () => {
+    if (isAdmin || !resolvedViewerFocus || viewerCalendarEvents.length === 0) return;
+    const { count } = downloadMemberCalendarIcs({
+      personName: resolvedViewerFocus.name,
+      organizationName,
+      meetingTime,
+      events: viewerCalendarEvents,
+    });
+    if (count > 0) {
+      setExportSuccess(
+        `Calendario listo (${count} ${count === 1 ? 'evento' : 'eventos'}). Abre el archivo descargado para guardarlo.`
+      );
+      setTimeout(() => setExportSuccess(null), 4500);
+    }
+  };
 
   const buildDefaultRangeLabel = () => {
     if (boardMeetings.length === 0) return 'Cronograma guardado';
@@ -2133,6 +2186,24 @@ export const ScheduleBoard: React.FC<ScheduleBoardProps> = ({
                 ))}
               </div>
             </div>
+
+            {viewerIdentity?.mode === 'person' && resolvedViewerFocus && (
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  disabled={viewerCalendarEvents.length === 0}
+                  onClick={handleDownloadMemberCalendar}
+                  className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white text-slate-900 hover:bg-slate-50 active:scale-[0.99] text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-2xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <CalendarPlus className="w-4 h-4 text-slate-700 shrink-0" />
+                  <span>
+                    {viewerCalendarEvents.length > 0
+                      ? `Guardar en calendario (${viewerCalendarEvents.length})`
+                      : 'Sin próximas asignaciones para agendar'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
